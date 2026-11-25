@@ -1,0 +1,1395 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  DEFAULT_SETTINGS,
+  type AppSettings,
+  type DocTab,
+  type DocumentPayload,
+  type DraftRecord,
+  type ExportFormat,
+  type FlatFileEntry,
+  type HeadingItem,
+  type TreeNode,
+  type ViewMode,
+  type WorkspaceTreeResult,
+} from './types';
+import { getPathForFile, ipc, onDesktopEvent } from './lib/desktop';
+import {
+  getCodeFontFamily,
+  getReadingFontFamily,
+  isDarkSurface,
+  resolveAccentColors,
+  resolveSurfaceColors,
+} from './lib/themes';
+import { extractHeadingsFast, toggleTaskCheckboxInMarkdown } from './lib/markdown';
+import { buildExportPayload } from './lib/exportHtml';
+import { TitleBar } from './components/TitleBar';
+import { Sidebar } from './components/Sidebar';
+import { EditorPane, type EditorHandle } from './components/EditorPane';
+import { ReaderPane, type ReaderHandle } from './components/ReaderPane';
+import { OutlinePane } from './components/OutlinePane';
+import { AppearancePopover } from './components/AppearancePopover';
+import { QuickOpenModal } from './components/QuickOpenModal';
+import { SearchPanel } from './components/SearchPanel';
+import { SettingsModal } from './components/SettingsModal';
+import { ContextMenu, type ContextAction, type ContextMenuState } from './components/ContextMenu';
+import { StatusBar } from './components/StatusBar';
+import { LightboxModal, type LightboxPayload } from './components/LightboxModal';
+
+function makeTab(partial: Partial<DocTab> = {}): DocTab {
+  return {
+    id: crypto.randomUUID(),
+    path: null,
+    name: '未命名.md',
+    folder: '',
+    text: '',
+    revision: null,
+    eol: '\n',
+    bom: false,
+    mode: 'read',
+    dirty: false,
+    conflict: false,
+    readTop: 0,
+    editTop: 0,
+    cursor: 0,
+    generation: 0,
+    ...partial,
+  };
+}
+
+function baseName(p: string): string {
+  return p.split(/[\\/]/).filter(Boolean).at(-1) || '未命名.md';
+}
+
+export const App: React.FC = () => {
+  const [platform, setPlatform] = useState('darwin');
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [systemDark, setSystemDark] = useState(() =>
+    typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches
+  );
+
+  const [workspaceFolder, setWorkspaceFolder] = useState('');
+  const [tree, setTree] = useState<TreeNode[]>([]);
+  const [flatFiles, setFlatFiles] = useState<FlatFileEntry[]>([]);
+  const [folderLabels, setFolderLabels] = useState<Record<string, string>>({});
+
+  const [tabs, setTabs] = useState<DocTab[]>([]);
+  const [activeTabId, setActiveTabId] = useState<string | null>(null);
+  const [headings, setHeadings] = useState<HeadingItem[]>([]);
+  const [activeHeadingId, setActiveHeadingId] = useState<string | null>(null);
+
+  const [appearanceOpen, setAppearanceOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [quickOpen, setQuickOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchScope, setSearchScope] = useState<'local' | 'global'>('local');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [promptModal, setPromptModal] = useState<{
+    kind: 'new-doc' | 'new-folder' | 'rename';
+    targetDir?: string;
+    targetPath?: string;
+    value: string;
+  } | null>(null);
+  const [lightbox, setLightbox] = useState<LightboxPayload | null>(null);
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [toast, setToast] = useState<{ text: string; error: boolean } | null>(null);
+  const [isFileDragging, setIsFileDragging] = useState(false);
+
+  const editorRef = useRef<EditorHandle>(null);
+  const readerRef = useRef<ReaderHandle>(null);
+  const panesRef = useRef<HTMLDivElement>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const settingsTimerRef = useRef<number | null>(null);
+  const draftTimersRef = useRef<Map<string, number>>(new Map());
+  const autoSaveTimersRef = useRef<Map<string, number>>(new Map());
+  const closingRef = useRef(false);
+
+  // Latest state refs for IPC/event callbacks
+  const tabsRef = useRef(tabs);
+  tabsRef.current = tabs;
+  const activeTabIdRef = useRef(activeTabId);
+  activeTabIdRef.current = activeTabId;
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const workspaceRef = useRef(workspaceFolder);
+  workspaceRef.current = workspaceFolder;
+
+  const activeTab = useMemo(() => tabs.find((t) => t.id === activeTabId) || null, [tabs, activeTabId]);
+  const dark = useMemo(
+    () => (settings.theme === 'auto' ? systemDark : isDarkSurface(settings.theme)),
+    [settings.theme, systemDark]
+  );
+
+  const showToast = useCallback((text: string, error = false) => {
+    setToast({ text, error });
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), error ? 6000 : 2800);
+  }, []);
+
+  // Listen to macOS system appearance change
+  useEffect(() => {
+    const mq = window.matchMedia?.('(prefers-color-scheme: dark)');
+    if (!mq) return;
+    const handler = (e: MediaQueryListEvent) => setSystemDark(e.matches);
+    mq.addEventListener('change', handler);
+    return () => mq.removeEventListener('change', handler);
+  }, []);
+
+  // Apply theme, accent, and typography CSS variables
+  useEffect(() => {
+    const root = document.documentElement;
+    const surface = resolveSurfaceColors(settings.theme);
+    const accent = resolveAccentColors(settings.accent, dark);
+
+    root.dataset.dark = String(dark);
+    root.style.colorScheme = dark ? 'dark' : 'light';
+    root.style.setProperty('--md-bg', surface.bg);
+    root.style.setProperty('--md-side', surface.side);
+    root.style.setProperty('--md-elevated', surface.elevated);
+    root.style.setProperty('--md-ink', surface.ink);
+    root.style.setProperty('--md-muted', surface.muted);
+    root.style.setProperty('--md-line', surface.line);
+    root.style.setProperty('--md-code-bg', surface.codeBg);
+    root.style.setProperty('--md-accent', accent.accent);
+    root.style.setProperty('--md-tint', accent.tint);
+    root.style.setProperty('--read-size', `${settings.size}px`);
+    root.style.setProperty('--read-leading', String(settings.leading));
+    root.style.setProperty('--read-spacing', `${settings.spacing}px`);
+    root.style.setProperty('--read-margin', `${settings.margin}px`);
+    root.style.setProperty('--read-width', `${settings.width}px`);
+    root.style.setProperty('--read-font', getReadingFontFamily(settings.font));
+    root.style.setProperty('--code-font', getCodeFontFamily(settings.codeFont));
+  }, [settings, dark]);
+
+  const persistSettings = useCallback((next: AppSettings) => {
+    if (settingsTimerRef.current) window.clearTimeout(settingsTimerRef.current);
+    settingsTimerRef.current = window.setTimeout(() => {
+      ipc('settings', next).catch(() => {});
+    }, 200);
+  }, []);
+
+  const updateSetting = useCallback(
+    <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => {
+      setSettings((prev) => {
+        const next = { ...prev, [key]: value };
+        persistSettings(next);
+        return next;
+      });
+    },
+    [persistSettings]
+  );
+
+  // Refresh workspace folder tree & native folder labels
+  const refreshWorkspace = useCallback(async (folder: string, pins?: string[], recent?: string[]) => {
+    const pList = pins ?? settingsRef.current.pins;
+    const rList = recent ?? settingsRef.current.recentFolders;
+    const allPaths = [...new Set([folder, ...pList, ...rList].filter(Boolean))];
+    try {
+      const [labels, treeRes] = await Promise.all([
+        allPaths.length ? ipc<Record<string, string>>('folderLabels', { paths: allPaths }) : Promise.resolve({}),
+        folder ? ipc<WorkspaceTreeResult>('listTree', { folder }) : Promise.resolve(null),
+      ]);
+      setFolderLabels(labels);
+      if (treeRes) {
+        setTree(treeRes.tree);
+        setFlatFiles(treeRes.flatFiles);
+      } else {
+        setTree([]);
+        setFlatFiles([]);
+      }
+    } catch (e) {
+      showToast((e as Error).message, true);
+    }
+  }, [showToast]);
+
+  const selectWorkspace = useCallback(
+    async (folder: string) => {
+      setWorkspaceFolder(folder);
+      setSettings((prev) => {
+        const recent = [folder, ...prev.recentFolders.filter((f) => f !== folder)].slice(0, 10);
+        const next = { ...prev, lastFolder: folder, recentFolders: recent };
+        persistSettings(next);
+        refreshWorkspace(folder, next.pins, next.recentFolders);
+        return next;
+      });
+    },
+    [persistSettings, refreshWorkspace]
+  );
+
+  // Open a document payload into a tab (does NOT forcibly clobber current workspace!)
+  const openDocPayload = useCallback((doc: Partial<DocTab> & { text: string; name: string }, forceEdit = false) => {
+    const existing = doc.path ? tabsRef.current.find((t) => t.path === doc.path) : undefined;
+    if (existing) {
+      setActiveTabId(existing.id);
+      return existing;
+    }
+    const created = makeTab({
+      ...doc,
+      mode: forceEdit ? 'edit' : doc.mode || 'read',
+    });
+    setTabs((prev) => [...prev, created]);
+    setActiveTabId(created.id);
+    return created;
+  }, []);
+
+  const openFileByPath = useCallback(
+    async (filePath: string) => {
+      const existing = tabsRef.current.find((t) => t.path === filePath);
+      if (existing) {
+        setActiveTabId(existing.id);
+        return existing;
+      }
+      try {
+        const doc = await ipc<DocumentPayload>('open', { path: filePath });
+        return openDocPayload(doc);
+      } catch (e) {
+        showToast((e as Error).message, true);
+        return null;
+      }
+    },
+    [openDocPayload, showToast]
+  );
+
+  const handleChooseFolder = useCallback(async () => {
+    try {
+      const folder = await ipc<string | null>('chooseFolder', { folder: workspaceRef.current });
+      if (folder) await selectWorkspace(folder);
+    } catch (e) {
+      showToast((e as Error).message, true);
+    }
+  }, [selectWorkspace, showToast]);
+
+  const handleOpenFile = useCallback(async () => {
+    try {
+      const docs = await ipc<DocumentPayload[]>('openFileDialog', { folder: workspaceRef.current });
+      for (const doc of docs) {
+        openDocPayload(doc);
+        // Only auto-set workspace if none is currently selected
+        if (!workspaceRef.current && doc.folder) {
+          await selectWorkspace(doc.folder);
+        }
+      }
+    } catch (e) {
+      showToast((e as Error).message, true);
+    }
+  }, [openDocPayload, selectWorkspace, showToast]);
+
+  // Save a single tab
+  const saveTab = useCallback(
+    async (tabId: string): Promise<boolean> => {
+      const tab = tabsRef.current.find((t) => t.id === tabId);
+      if (!tab) return false;
+      if (!tab.path) {
+        return saveAsOrMoveTab(tabId, false);
+      }
+      if (tab.conflict) {
+        showToast('文件存在外部修改冲突，请先重新加载或另存副本。', true);
+        return false;
+      }
+
+      const pendingAuto = autoSaveTimersRef.current.get(tab.id);
+      if (pendingAuto) window.clearTimeout(pendingAuto);
+
+      const snapshotText = tab.text;
+      setTabs((prev) => prev.map((t) => (t.id === tab.id ? { ...t, saving: true } : t)));
+      try {
+        const saved = await ipc<DocumentPayload>('save', {
+          path: tab.path,
+          text: snapshotText,
+          revision: tab.revision,
+          eol: tab.eol,
+          bom: tab.bom,
+        });
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.id === tab.id
+              ? {
+                  ...t,
+                  revision: saved.revision,
+                  mtimeMs: saved.mtimeMs,
+                  size: saved.size,
+                  saving: false,
+                  dirty: t.text !== snapshotText,
+                }
+              : t
+          )
+        );
+        if (tabsRef.current.find((t) => t.id === tab.id)?.text === snapshotText) {
+          ipc('deleteDraft', { id: tab.id }).catch(() => {});
+        }
+        return true;
+      } catch (e) {
+        const err = e as Error & { code?: string };
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.id === tab.id ? { ...t, saving: false, conflict: err.code === 'CONFLICT' ? true : t.conflict } : t
+          )
+        );
+        showToast('保存失败：' + err.message, true);
+        return false;
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [showToast]
+  );
+
+  const saveAsOrMoveTab = useCallback(
+    async (tabId: string, move: boolean): Promise<boolean> => {
+      const tab = tabsRef.current.find((t) => t.id === tabId);
+      if (!tab) return false;
+      if (move && !tab.path) {
+        showToast('请先保存这篇草稿');
+        return false;
+      }
+      setTabs((prev) => prev.map((t) => (t.id === tab.id ? { ...t, transferring: true } : t)));
+      try {
+        const res = await ipc<DocumentPayload | null>('transfer', {
+          id: tab.id,
+          path: tab.path,
+          name: tab.name,
+          text: tab.text,
+          revision: tab.revision,
+          eol: tab.eol,
+          bom: tab.bom,
+          move,
+        });
+        if (!res) {
+          setTabs((prev) => prev.map((t) => (t.id === tab.id ? { ...t, transferring: false } : t)));
+          return false;
+        }
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.id === tab.id
+              ? {
+                  ...t,
+                  ...res,
+                  dirty: false,
+                  conflict: false,
+                  transferring: false,
+                }
+              : t
+          )
+        );
+        ipc('deleteDraft', { id: tab.id }).catch(() => {});
+        if (workspaceRef.current) refreshWorkspace(workspaceRef.current);
+        showToast(move ? '文档及关联图片已移动' : '已保存文档');
+        return true;
+      } catch (e) {
+        setTabs((prev) => prev.map((t) => (t.id === tab.id ? { ...t, transferring: false } : t)));
+        showToast((e as Error).message, true);
+        return false;
+      }
+    },
+    [refreshWorkspace, showToast]
+  );
+
+  // Schedule single-document draft save + optional auto-save
+  const handleEditorChange = useCallback(
+    (newText: string) => {
+      const id = activeTabIdRef.current;
+      if (!id) return;
+      setTabs((prev) =>
+        prev.map((t) => (t.id === id ? { ...t, text: newText, dirty: true, generation: t.generation + 1 } : t))
+      );
+
+      // Update headings fast in edit-only mode
+      const currentTab = tabsRef.current.find((t) => t.id === id);
+      if (currentTab?.mode === 'edit') {
+        setHeadings(extractHeadingsFast(newText));
+      }
+
+      // Per-document debounced draft write (zero cross-tab serialization!)
+      const prevDraftTimer = draftTimersRef.current.get(id);
+      if (prevDraftTimer) window.clearTimeout(prevDraftTimer);
+      draftTimersRef.current.set(
+        id,
+        window.setTimeout(() => {
+          const t = tabsRef.current.find((x) => x.id === id);
+          if (!t || !t.dirty) return;
+          const draft: DraftRecord = {
+            id: t.id,
+            path: t.path,
+            name: t.name,
+            text: t.text,
+            revision: t.revision,
+            eol: t.eol,
+            bom: t.bom,
+          };
+          ipc('saveDraft', draft).catch(() => {});
+        }, 350)
+      );
+
+      // Auto-save timer
+      const prevAuto = autoSaveTimersRef.current.get(id);
+      if (prevAuto) window.clearTimeout(prevAuto);
+      if (settingsRef.current.save === 'auto' && currentTab?.path && !currentTab.conflict) {
+        autoSaveTimersRef.current.set(
+          id,
+          window.setTimeout(() => {
+            saveTab(id);
+          }, settingsRef.current.delay)
+        );
+      }
+    },
+    [saveTab]
+  );
+
+  const closeTab = useCallback(
+    async (tabId: string): Promise<boolean> => {
+      const tab = tabsRef.current.find((t) => t.id === tabId);
+      if (!tab) return true;
+      if (tab.dirty) {
+        if (settingsRef.current.save === 'auto' && tab.path && !tab.conflict) {
+          await saveTab(tabId);
+        } else {
+          const choice = await ipc<number>('confirm', {
+            title: '未保存的修改',
+            message: `“${tab.name}”有未保存的修改。`,
+            buttons: ['取消', '放弃修改', '保存'],
+            defaultId: 2,
+          });
+          if (choice === 0) return false;
+          if (choice === 2) {
+            const ok = await saveTab(tabId);
+            if (!ok) return false;
+          }
+        }
+      }
+      const autoT = autoSaveTimersRef.current.get(tabId);
+      if (autoT) window.clearTimeout(autoT);
+      const draftT = draftTimersRef.current.get(tabId);
+      if (draftT) window.clearTimeout(draftT);
+      ipc('deleteDraft', { id: tabId }).catch(() => {});
+      editorRef.current?.forgetDoc(tabId);
+
+      setTabs((prev) => {
+        const next = prev.filter((t) => t.id !== tabId);
+        if (activeTabIdRef.current === tabId) {
+          setActiveTabId(next.at(-1)?.id || null);
+        }
+        return next;
+      });
+      return true;
+    },
+    [saveTab]
+  );
+
+  // Fast mtime-first conflict check (only hashes if mtimeMs or size actually changed!)
+  const checkExternalChanges = useCallback(async () => {
+    for (const tab of [...tabsRef.current]) {
+      if (!tab.path || tab.saving || tab.transferring) continue;
+      try {
+        const stat = await ipc<{ exists: boolean; mtimeMs?: number; size?: number }>('statDocument', {
+          path: tab.path,
+        });
+        if (!stat.exists) {
+          setTabs((prev) => prev.map((t) => (t.id === tab.id ? { ...t, conflict: true } : t)));
+          continue;
+        }
+        if (tab.mtimeMs !== undefined && stat.mtimeMs === tab.mtimeMs && stat.size === tab.size) {
+          continue; // Unchanged on disk! Zero file read or SHA-256 cost.
+        }
+        const fresh = await ipc<DocumentPayload>('open', { path: tab.path });
+        if (fresh.revision !== tab.revision) {
+          setTabs((prev) => prev.map((t) => (t.id === tab.id ? { ...t, conflict: true } : t)));
+        } else {
+          setTabs((prev) =>
+            prev.map((t) => (t.id === tab.id ? { ...t, mtimeMs: fresh.mtimeMs, size: fresh.size } : t))
+          );
+        }
+      } catch {}
+    }
+  }, []);
+
+  const reloadActiveTab = useCallback(async () => {
+    const tab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
+    if (!tab?.path) return;
+    if (tab.dirty) {
+      const choice = await ipc<number>('confirm', {
+        title: '重新加载',
+        message: `重新加载会放弃“${tab.name}”的未保存修改。`,
+        buttons: ['取消', '重新加载'],
+        defaultId: 0,
+      });
+      if (choice !== 1) return;
+    }
+    try {
+      const fresh = await ipc<DocumentPayload>('open', { path: tab.path });
+      setTabs((prev) =>
+        prev.map((t) => (t.id === tab.id ? { ...t, ...fresh, dirty: false, conflict: false } : t))
+      );
+      ipc('deleteDraft', { id: tab.id }).catch(() => {});
+      showToast('已重新加载最新文档');
+    } catch (e) {
+      showToast((e as Error).message, true);
+    }
+  }, [showToast]);
+
+  const trashTarget = useCallback(
+    async (target: string) => {
+      const tab = tabsRef.current.find((t) => t.id === target || t.path === target);
+      const targetPath = tab ? tab.path : target;
+      const targetName = tab ? tab.name : baseName(target);
+      if (!targetPath) {
+        if (tab) await closeTab(tab.id);
+        return;
+      }
+      const choice = await ipc<number>('confirm', {
+        title: '移至废纸篓',
+        message: `将“${targetName}”移至废纸篓？${tab?.dirty ? '未保存修改将丢弃。' : ''}关联图片将保留。`,
+        buttons: ['取消', '移至废纸篓'],
+        defaultId: 0,
+      });
+      if (choice !== 1) return;
+      try {
+        await ipc('trash', { path: targetPath });
+        if (tab) {
+          ipc('deleteDraft', { id: tab.id }).catch(() => {});
+          editorRef.current?.forgetDoc(tab.id);
+          setTabs((prev) => {
+            const next = prev.filter((t) => t.id !== tab.id);
+            if (activeTabIdRef.current === tab.id) setActiveTabId(next.at(-1)?.id || null);
+            return next;
+          });
+        }
+        if (workspaceRef.current) refreshWorkspace(workspaceRef.current);
+        showToast('已移至废纸篓');
+      } catch (e) {
+        showToast((e as Error).message, true);
+      }
+    },
+    [closeTab, refreshWorkspace, showToast]
+  );
+
+  const exportTarget = useCallback(
+    async (format: ExportFormat, target: string) => {
+      try {
+        let tab = tabsRef.current.find((t) => t.id === target || t.path === target);
+        if (!tab) {
+          const doc = await ipc<DocumentPayload>('open', { path: target });
+          tab = makeTab(doc);
+        }
+        showToast('正在准备导出…');
+        const { html, blocks } = await buildExportPayload(tab, settingsRef.current);
+        const res = await ipc<{ name: string; path: string } | null>('export', {
+          format,
+          path: tab.path,
+          name: tab.name,
+          html,
+          blocks,
+        });
+        if (res) showToast(`已导出：${res.name}`);
+      } catch (e) {
+        showToast('导出失败：' + (e as Error).message, true);
+      }
+    },
+    [showToast]
+  );
+
+  const printActiveTab = useCallback(async () => {
+    const tab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
+    if (!tab) {
+      showToast('请先打开一篇文档再打印');
+      return;
+    }
+    try {
+      const { html } = await buildExportPayload(tab, settingsRef.current);
+      await ipc('print', { html });
+    } catch (e) {
+      showToast('打印失败：' + (e as Error).message, true);
+    }
+  }, [showToast]);
+
+  const handlePromptSubmit = useCallback(async () => {
+    if (!promptModal) return;
+    const raw = promptModal.value.trim();
+    if (!raw) {
+      showToast('请输入名称');
+      return;
+    }
+    try {
+      if (promptModal.kind === 'new-doc') {
+        const name = /\.(md|markdown)$/i.test(raw) ? raw : raw + '.md';
+        const titleText = `# ${name.replace(/\.(md|markdown)$/i, '')}\n\n`;
+        const dir = promptModal.targetDir || workspaceRef.current;
+        if (dir) {
+          const created = await ipc<DocumentPayload>('new', { folder: dir, name });
+          openDocPayload({ ...created, text: titleText, dirty: true }, true);
+          if (workspaceRef.current) refreshWorkspace(workspaceRef.current);
+        } else {
+          openDocPayload({ name, text: titleText, dirty: true }, true);
+        }
+      } else if (promptModal.kind === 'new-folder') {
+        const dir = promptModal.targetDir || workspaceRef.current;
+        if (!dir) {
+          showToast('请先选择工作区文件夹');
+          return;
+        }
+        await ipc('createFolder', { folder: dir, name: raw });
+        if (workspaceRef.current) refreshWorkspace(workspaceRef.current);
+        showToast(`已创建文件夹：${raw}`);
+      } else if (promptModal.kind === 'rename' && promptModal.targetPath) {
+        const oldPath = promptModal.targetPath;
+        const renamed = await ipc<DocumentPayload>('rename', { path: oldPath, name: raw });
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.path === oldPath
+              ? { ...t, path: renamed.path, name: renamed.name, folder: renamed.folder, revision: renamed.revision, mtimeMs: renamed.mtimeMs, size: renamed.size }
+              : t
+          )
+        );
+        if (workspaceRef.current) refreshWorkspace(workspaceRef.current);
+        showToast(`已重命名为：${renamed.name}`);
+      }
+      setPromptModal(null);
+    } catch (e) {
+      showToast((e as Error).message, true);
+    }
+  }, [openDocPayload, promptModal, refreshWorkspace, showToast]);
+
+  const handleToggleTask = useCallback(
+    (taskIndex: number) => {
+      const tab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
+      if (!tab) return;
+      const updated = toggleTaskCheckboxInMarkdown(tab.text, taskIndex);
+      if (updated === tab.text) return;
+      handleEditorChange(updated);
+    },
+    [handleEditorChange]
+  );
+
+  const handleCycleWidth = useCallback(() => {
+    const s = settingsRef.current;
+    const order: Array<{ mode: 'narrow' | 'wide' | 'ultrawide' | 'full'; px?: number }> = [
+      { mode: 'narrow', px: 720 },
+      { mode: 'wide', px: 960 },
+      { mode: 'ultrawide', px: 1200 },
+      { mode: 'full' },
+    ];
+    const currentIdx = order.findIndex(
+      (o) =>
+        o.mode === s.widthMode ||
+        (o.mode === 'full' && s.widthMode === 'adaptive') ||
+        (o.mode === 'narrow' && s.widthMode === 'fixed')
+    );
+    const next = order[(currentIdx + 1) % order.length];
+    updateSetting('widthMode', next.mode);
+    if (next.px) updateSetting('width', next.px);
+  }, [updateSetting]);
+
+  // Image importing (pick / paste / drop)
+  const importImageFiles = useCallback(
+    async (files: { name: string; bytes: number[] }[]) => {
+      const tab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
+      if (!tab || tab.mode === 'read') return;
+      try {
+        const mdParts: string[] = [];
+        for (const f of files) {
+          const rel = await ipc<string>('importImage', { id: tab.id, path: tab.path, name: f.name, bytes: f.bytes });
+          const alt = (f.name || '图片').replace(/[\r\n[\]]+/g, ' ');
+          mdParts.push(`![${alt}](${rel})`);
+        }
+        editorRef.current?.replaceSelection(mdParts.join('\n'));
+      } catch (e) {
+        showToast('图片导入失败：' + (e as Error).message, true);
+      }
+    },
+    [showToast]
+  );
+
+  const handlePickImage = useCallback(async () => {
+    try {
+      const picked = await ipc<{ name: string; bytes: number[] } | null>('pickImage');
+      if (picked) await importImageFiles([picked]);
+    } catch (e) {
+      showToast((e as Error).message, true);
+    }
+  }, [importImageFiles, showToast]);
+
+  const handlePasteOrDropImages = useCallback(
+    async (fileList: File[]) => {
+      try {
+        const converted = await Promise.all(
+          fileList.map(async (f) => {
+            if (f.size > 30 * 1024 * 1024) throw new Error('单张图片不能超过 30 MB');
+            const buf = await f.arrayBuffer();
+            return { name: f.name || '粘贴图片.png', bytes: Array.from(new Uint8Array(buf)) };
+          })
+        );
+        await importImageFiles(converted);
+      } catch (e) {
+        showToast((e as Error).message, true);
+      }
+    },
+    [importImageFiles, showToast]
+  );
+
+  // Sync window title & macOS represented filename
+  useEffect(() => {
+    ipc('windowState', {
+      path: activeTab?.path || null,
+      name: activeTab?.name || '',
+      dirty: !!activeTab?.dirty,
+    }).catch(() => {});
+  }, [activeTab?.path, activeTab?.name, activeTab?.dirty]);
+
+  // Bootstrap once on mount
+  useEffect(() => {
+    let mounted = true;
+    (async () => {
+      try {
+        const boot = await ipc<{
+          settings: Partial<AppSettings>;
+          drafts: DraftRecord[];
+          pending: DocumentPayload[];
+          platform: string;
+        }>('bootstrap');
+        if (!mounted) return;
+        setPlatform(boot.platform || 'darwin');
+
+        const merged: AppSettings = { ...DEFAULT_SETTINGS, ...boot.settings };
+        // Ensure valid defaults for upgraded fields
+        if (!merged.accent) merged.accent = 'teal';
+        if (!merged.codeFont) merged.codeFont = 'sf-mono';
+        if (!merged.editorSize) merged.editorSize = 14;
+        if (merged.showLineNumbers === undefined) merged.showLineNumbers = true;
+        if (merged.widthMode === 'fixed' && merged.width === 740) {
+          merged.widthMode = 'wide';
+          merged.width = 960;
+        }
+        if (!Array.isArray(merged.recentFolders)) merged.recentFolders = [];
+        setSettings(merged);
+
+        if (merged.lastFolder) {
+          setWorkspaceFolder(merged.lastFolder);
+          refreshWorkspace(merged.lastFolder, merged.pins, merged.recentFolders);
+        } else if (merged.pins.length || merged.recentFolders.length) {
+          refreshWorkspace('', merged.pins, merged.recentFolders);
+        }
+
+        if (boot.drafts.length > 0) {
+          const choice = await ipc<number>('confirm', {
+            title: '发现未保存草稿',
+            message: `发现 ${boot.drafts.length} 篇上次未保存的草稿，是否恢复？`,
+            buttons: ['稍后恢复', '恢复草稿'],
+            defaultId: 1,
+          });
+          if (choice === 1) {
+            const restored: DocTab[] = [];
+            for (const d of boot.drafts) {
+              let conflict = false;
+              if (d.path) {
+                try {
+                  const res = await ipc<DocumentPayload & { unavailable?: boolean }>('restoreDraft', { path: d.path });
+                  conflict = !res || !!res.unavailable || res.revision !== d.revision;
+                } catch {
+                  conflict = true;
+                }
+              }
+              restored.push(makeTab({ ...d, dirty: true, mode: 'edit', conflict }));
+            }
+            setTabs((prev) => [...prev, ...restored]);
+            if (restored[0]) setActiveTabId(restored[0].id);
+          }
+        }
+
+        for (const doc of boot.pending) {
+          openDocPayload(doc);
+        }
+      } catch (e) {
+        showToast((e as Error).message, true);
+      }
+    })();
+
+    return () => {
+      mounted = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Desktop IPC events (menu actions, external open, folder watch, close-request)
+  useEffect(() => {
+    const unsub = onDesktopEvent(async (ev) => {
+      if (ev.type === 'open' && ev.doc) {
+        openDocPayload(ev.doc);
+      } else if (ev.type === 'changed') {
+        if (workspaceRef.current) refreshWorkspace(workspaceRef.current);
+        checkExternalChanges();
+      } else if (ev.type === 'close-request') {
+        if (closingRef.current) return;
+        closingRef.current = true;
+        try {
+          for (const t of [...tabsRef.current]) {
+            if (t.dirty) {
+              const ok = await closeTab(t.id);
+              if (!ok) {
+                closingRef.current = false;
+                return;
+              }
+            }
+          }
+          await ipc('settings', settingsRef.current);
+          await ipc('close');
+        } catch {
+          closingRef.current = false;
+        }
+      } else if (ev.type === 'action') {
+        const tab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
+        switch (ev.name) {
+          case 'open-file':
+            handleOpenFile();
+            break;
+          case 'choose-folder':
+            handleChooseFolder();
+            break;
+          case 'quick-open':
+            setQuickOpen(true);
+            break;
+          case 'new':
+            setPromptModal({ kind: 'new-doc', targetDir: workspaceRef.current, value: '' });
+            break;
+          case 'save':
+            if (tab) saveTab(tab.id);
+            break;
+          case 'saveas':
+            if (tab) saveAsOrMoveTab(tab.id, false);
+            break;
+          case 'reveal': {
+            const p = tab?.path || workspaceRef.current;
+            if (p) ipc('reveal', { path: p }).catch((e) => showToast(e.message, true));
+            break;
+          }
+          case 'print':
+            printActiveTab();
+            break;
+          case 'close-tab':
+            if (tab) closeTab(tab.id);
+            break;
+          case 'settings':
+            setSettingsOpen((v) => !v);
+            break;
+          case 'sidebar':
+            updateSetting('sidebar', !settingsRef.current.sidebar);
+            break;
+          case 'outline':
+            updateSetting('outline', !settingsRef.current.outline);
+            break;
+          case 'search':
+            setSearchScope('local');
+            setSearchOpen(true);
+            setAppearanceOpen(false);
+            break;
+          case 'search-global':
+            setSearchScope('global');
+            setSearchOpen(true);
+            setAppearanceOpen(false);
+            break;
+          case 'toggle-mode':
+            if (tab) {
+              const nextMode: ViewMode = tab.mode === 'read' ? 'edit' : 'read';
+              setTabs((prev) => prev.map((t) => (t.id === tab.id ? { ...t, mode: nextMode } : t)));
+            }
+            break;
+          case 'split':
+            if (tab) {
+              setTabs((prev) => prev.map((t) => (t.id === tab.id ? { ...t, mode: 'split' } : t)));
+            }
+            break;
+          case 'format-bold':
+            editorRef.current?.insert('**', '**', '加粗文字');
+            break;
+          case 'format-italic':
+            editorRef.current?.insert('*', '*', '斜体文字');
+            break;
+          case 'format-link':
+            editorRef.current?.insert('[', '](https://example.com)', '链接文字');
+            break;
+          case 'format-code':
+            editorRef.current?.insert('```\n', '\n```', '代码');
+            break;
+        }
+      }
+    });
+
+    const onFocus = () => checkExternalChanges();
+    window.addEventListener('focus', onFocus);
+    return () => {
+      unsub();
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [
+    checkExternalChanges,
+    closeTab,
+    handleChooseFolder,
+    handleOpenFile,
+    openDocPayload,
+    printActiveTab,
+    refreshWorkspace,
+    saveAsOrMoveTab,
+    saveTab,
+    showToast,
+    updateSetting,
+  ]);
+
+  // Global keyboard shortcuts (Cmd+P Quick Open, Cmd+1..9 Tab Switch)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey;
+      if (mod && e.key.toLowerCase() === 'p' && !e.shiftKey) {
+        e.preventDefault();
+        setQuickOpen((v) => !v);
+      } else if (mod && !e.shiftKey && !e.altKey && /^[1-9]$/.test(e.key)) {
+        const idx = Number(e.key) - 1;
+        const target = tabsRef.current[idx];
+        if (target) {
+          e.preventDefault();
+          setActiveTabId(target.id);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  // Drag & Drop files/folders onto window
+  const handleWindowDragOver = (e: React.DragEvent) => {
+    if (e.dataTransfer?.types?.includes('Files')) {
+      e.preventDefault();
+      setIsFileDragging(true);
+    }
+  };
+
+  const handleWindowDrop = async (e: React.DragEvent) => {
+    setIsFileDragging(false);
+    if (e.defaultPrevented) return;
+    const files = [...(e.dataTransfer?.files || [])];
+    if (!files.length) return;
+    e.preventDefault();
+    const paths = files.map((f) => getPathForFile(f)).filter(Boolean);
+    if (!paths.length) return;
+    try {
+      const res = await ipc<{ folders: string[]; documents: DocumentPayload[] }>('dropEntries', { paths });
+      for (const f of res.folders) await selectWorkspace(f);
+      for (const d of res.documents) openDocPayload(d);
+    } catch (err) {
+      showToast((err as Error).message, true);
+    }
+  };
+
+  // Split view divider resize
+  const startSplitResize = (e: React.PointerEvent) => {
+    if (e.button !== 0 || !panesRef.current) return;
+    e.preventDefault();
+    const rect = panesRef.current.getBoundingClientRect();
+    const onMove = (ev: PointerEvent) => {
+      const raw = ((ev.clientX - rect.left) / Math.max(1, rect.width)) * 100;
+      const pct = settingsRef.current.swapped ? 100 - raw : raw;
+      updateSetting('editorPercent', Math.max(25, Math.min(75, Math.round(pct))));
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const handleLinkClick = async (href: string) => {
+    try {
+      if (/^https?:/i.test(href)) {
+        await ipc('external', { url: href });
+      } else if (activeTab?.path && /\.(md|markdown)(?:#|$)/i.test(href)) {
+        const resolved = await ipc<string>('resolveLink', { source: activeTab.path, href });
+        await openFileByPath(resolved);
+      }
+    } catch (e) {
+      showToast((e as Error).message, true);
+    }
+  };
+
+  const mode = activeTab?.mode || 'read';
+  const showEditor = !!activeTab && (mode === 'edit' || mode === 'split');
+  const showReader = !activeTab || mode === 'read' || mode === 'split';
+  const showOutline = !!activeTab && settings.outline;
+
+  const leftPct = settings.swapped ? 100 - settings.editorPercent : settings.editorPercent;
+
+  return (
+    <div
+      className="flex flex-col h-full w-full overflow-hidden bg-[var(--md-bg)] text-[var(--md-ink)]"
+      onDragOver={handleWindowDragOver}
+      onDragLeave={(e) => {
+        if (!e.relatedTarget) setIsFileDragging(false);
+      }}
+      onDrop={handleWindowDrop}
+    >
+      {/* Single-row macOS TitleBar */}
+      <TitleBar
+        platform={platform}
+        tabs={tabs}
+        activeTabId={activeTabId}
+        activeTab={activeTab}
+        settings={settings}
+        appearanceOpen={appearanceOpen}
+        searchOpen={searchOpen}
+        onSelectTab={setActiveTabId}
+        onCloseTab={closeTab}
+        onNewDoc={() => setPromptModal({ kind: 'new-doc', targetDir: workspaceRef.current, value: '' })}
+        onTabContextMenu={(e, tabId) => {
+          e.preventDefault();
+          const t = tabs.find((x) => x.id === tabId);
+          if (!t) return;
+          setContextMenu({ kind: 'tab', x: e.clientX, y: e.clientY, target: t.id, title: t.name, hasPath: !!t.path });
+        }}
+        onChangeMode={(m) => {
+          if (!activeTab) return;
+          setTabs((prev) => prev.map((t) => (t.id === activeTab.id ? { ...t, mode: m } : t)));
+        }}
+        onToggleSidebar={() => updateSetting('sidebar', !settings.sidebar)}
+        onToggleOutline={() => updateSetting('outline', !settings.outline)}
+        onToggleSearch={() => {
+          setSearchOpen((v) => !v);
+          setAppearanceOpen(false);
+        }}
+        onToggleAppearance={() => {
+          setAppearanceOpen((v) => !v);
+          setSearchOpen(false);
+        }}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onToggleSync={() => updateSetting('sync', !settings.sync)}
+        onSwapSplit={() => updateSetting('swapped', !settings.swapped)}
+        onCycleWidth={handleCycleWidth}
+      />
+
+      {/* Main Workspace Area */}
+      <div className="flex flex-1 min-h-0 overflow-hidden relative">
+        {settings.sidebar && (
+          <Sidebar
+            width={settings.navWidth}
+            workspaceFolder={workspaceFolder}
+            folderLabels={folderLabels}
+            pins={settings.pins}
+            recentFolders={settings.recentFolders}
+            tree={tree}
+            totalFiles={flatFiles.length}
+            activeDocPath={activeTab?.path || null}
+            onSelectWorkspace={selectWorkspace}
+            onChooseFolder={handleChooseFolder}
+            onOpenFile={handleOpenFile}
+            onTogglePin={(folder) => {
+              const pinned = settings.pins.includes(folder);
+              const nextPins = pinned ? settings.pins.filter((p) => p !== folder) : [...settings.pins, folder];
+              updateSetting('pins', nextPins);
+            }}
+            onOpenDoc={openFileByPath}
+            onNewDoc={() => setPromptModal({ kind: 'new-doc', targetDir: workspaceRef.current, value: '' })}
+            onOpenQuickOpen={() => setQuickOpen(true)}
+            onDocContextMenu={(e, filePath) => {
+              e.preventDefault();
+              setContextMenu({
+                kind: 'file',
+                x: e.clientX,
+                y: e.clientY,
+                target: filePath,
+                title: baseName(filePath),
+                hasPath: true,
+              });
+            }}
+            onFolderContextMenu={(e, folderPath) => {
+              e.preventDefault();
+              setContextMenu({
+                kind: 'folder',
+                x: e.clientX,
+                y: e.clientY,
+                target: folderPath,
+                title: baseName(folderPath),
+                hasPath: true,
+              });
+            }}
+            onResize={(w) => updateSetting('navWidth', w)}
+          />
+        )}
+
+        {/* Document Panes + Outline */}
+        <main className="flex-1 flex min-w-0 h-full relative overflow-hidden">
+          <div
+            ref={panesRef}
+            className="flex-1 flex min-w-0 h-full overflow-hidden"
+            style={{ flexDirection: mode === 'split' && settings.swapped ? 'row-reverse' : 'row' }}
+          >
+            {showEditor && activeTab && (
+              <div
+                style={{ width: mode === 'split' ? `${settings.swapped ? 100 - leftPct : leftPct}%` : '100%' }}
+                className="h-full min-w-0 flex flex-col"
+              >
+                <EditorPane
+                  ref={editorRef}
+                  docId={activeTab.id}
+                  text={activeTab.text}
+                  readOnly={!!activeTab.transferring}
+                  dark={dark}
+                  editorSize={settings.editorSize}
+                  codeFont={getCodeFontFamily(settings.codeFont)}
+                  showLineNumbers={settings.showLineNumbers}
+                  onToggleLineNumbers={() => updateSetting('showLineNumbers', !settings.showLineNumbers)}
+                  onChange={handleEditorChange}
+                  onScrollLine={(line) => {
+                    if (mode === 'split' && settings.sync) {
+                      readerRef.current?.scrollToLine(line);
+                    }
+                  }}
+                  onInsertImage={handlePickImage}
+                  onPasteOrDropImages={handlePasteOrDropImages}
+                />
+              </div>
+            )}
+
+            {mode === 'split' && (
+              <div
+                onPointerDown={startSplitResize}
+                onDoubleClick={() => updateSetting('editorPercent', 50)}
+                title="拖拽调整比例，双击恢复均分"
+                className="w-[5px] shrink-0 h-full bg-[var(--md-line)] hover:bg-[var(--md-accent)] cursor-col-resize transition-colors"
+              />
+            )}
+
+            {showReader && (
+              <div className="flex-1 min-w-0 h-full flex flex-col">
+                <ReaderPane
+                  ref={readerRef}
+                  tab={activeTab}
+                  dark={dark}
+                  adaptiveWidth={settings.widthMode === 'full' || settings.widthMode === 'adaptive' || mode === 'split'}
+                  localSearchQuery={searchOpen && searchScope === 'local' ? searchQuery : ''}
+                  onHeadingsChange={setHeadings}
+                  onActiveHeadingChange={setActiveHeadingId}
+                  onScrollLine={(line) => {
+                    if (mode === 'split' && settings.sync) {
+                      editorRef.current?.scrollToSourceLine(line);
+                    }
+                  }}
+                  onLinkClick={handleLinkClick}
+                  onToggleTask={handleToggleTask}
+                  onOpenLightbox={setLightbox}
+                  onChooseFolder={handleChooseFolder}
+                  onOpenFile={handleOpenFile}
+                />
+              </div>
+            )}
+          </div>
+
+          {showOutline && (
+            <OutlinePane
+              headings={headings}
+              activeId={activeHeadingId}
+              width={settings.outlineWidth}
+              style={settings.outlineStyle}
+              position={settings.outlinePosition}
+              onSelect={(h) => {
+                setActiveHeadingId(h.id);
+                readerRef.current?.scrollToLine(h.line);
+                if (mode === 'edit' || (mode === 'split' && settings.sync)) {
+                  editorRef.current?.goLine(h.line);
+                }
+              }}
+              onClose={() => updateSetting('outline', false)}
+              onResize={(w) => updateSetting('outlineWidth', w)}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Compact Bottom StatusBar */}
+      <StatusBar
+        tab={activeTab}
+        workspaceFolder={workspaceFolder}
+        onReload={reloadActiveTab}
+        onSaveAs={() => activeTab && saveAsOrMoveTab(activeTab.id, false)}
+      />
+
+      {/* Popovers & Modals */}
+      <AppearancePopover
+        open={appearanceOpen}
+        dark={dark}
+        settings={settings}
+        onUpdate={updateSetting}
+        onClose={() => setAppearanceOpen(false)}
+      />
+
+      <SearchPanel
+        open={searchOpen}
+        scope={searchScope}
+        query={searchQuery}
+        recursive={settings.recursiveSearch}
+        activeTab={activeTab}
+        workspaceFolder={workspaceFolder}
+        onScopeChange={setSearchScope}
+        onQueryChange={setSearchQuery}
+        onRecursiveChange={(v) => updateSetting('recursiveSearch', v)}
+        onJumpLocalLine={(line) => {
+          if (mode === 'edit') editorRef.current?.goLine(line);
+          else readerRef.current?.scrollToLine(line);
+        }}
+        onJumpGlobalMatch={async (filePath, line) => {
+          await openFileByPath(filePath);
+          if (line) setTimeout(() => readerRef.current?.scrollToLine(line), 140);
+        }}
+        onClose={() => setSearchOpen(false)}
+      />
+
+      <QuickOpenModal
+        open={quickOpen}
+        files={flatFiles}
+        onSelect={openFileByPath}
+        onClose={() => setQuickOpen(false)}
+      />
+
+      <SettingsModal
+        open={settingsOpen}
+        settings={settings}
+        onUpdate={updateSetting}
+        onClose={() => setSettingsOpen(false)}
+      />
+
+      <ContextMenu
+        menu={contextMenu}
+        platform={platform}
+        onAction={async (action: ContextAction, target: string) => {
+          if (action === 'new-doc-in-folder') {
+            setPromptModal({ kind: 'new-doc', targetDir: target, value: '' });
+            return;
+          }
+          if (action === 'new-subfolder') {
+            setPromptModal({ kind: 'new-folder', targetDir: target, value: '' });
+            return;
+          }
+          if (action === 'close-others') {
+            for (const t of [...tabsRef.current]) {
+              if (t.id !== target) await closeTab(t.id);
+            }
+            return;
+          }
+          if (action === 'close-all') {
+            for (const t of [...tabsRef.current]) {
+              await closeTab(t.id);
+            }
+            return;
+          }
+          if (action === 'reveal') {
+            const tab = tabs.find((t) => t.id === target || t.path === target);
+            const p = tab ? tab.path : target;
+            if (p) ipc('reveal', { path: p }).catch((e) => showToast(e.message, true));
+            return;
+          }
+          if (action === 'rename') {
+            const tab = tabs.find((t) => t.id === target || t.path === target);
+            const p = tab ? tab.path : target;
+            if (!p) return;
+            setPromptModal({ kind: 'rename', targetPath: p, value: baseName(p) });
+            return;
+          }
+          if (action === 'delete') {
+            await trashTarget(target);
+            return;
+          }
+          let tab = tabs.find((t) => t.id === target || t.path === target);
+          if (!tab) {
+            tab = (await openFileByPath(target)) || undefined;
+          }
+          if (!tab) return;
+          if (action === 'save') await saveTab(tab.id);
+          else if (action === 'saveas') await saveAsOrMoveTab(tab.id, false);
+          else if (action === 'move') await saveAsOrMoveTab(tab.id, true);
+        }}
+        onExport={exportTarget}
+        onClose={() => setContextMenu(null)}
+      />
+
+      {/* Unified Prompt Modal (New Doc / New Subfolder / Rename) */}
+      {promptModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 backdrop-blur-[1px]"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setPromptModal(null);
+          }}
+        >
+          <div className="animate-pop w-[410px] max-w-[90vw] rounded-2xl border border-[var(--md-line)] bg-[var(--md-elevated)] shadow-2xl p-5 space-y-3.5 text-[13px]">
+            <h2 className="text-[15px] font-semibold text-[var(--md-ink)]">
+              {promptModal.kind === 'new-doc'
+                ? '新建 Markdown 文档'
+                : promptModal.kind === 'new-folder'
+                  ? '新建子文件夹'
+                  : '重命名文档'}
+            </h2>
+            <input
+              autoFocus
+              type="text"
+              value={promptModal.value}
+              onChange={(e) => setPromptModal((prev) => (prev ? { ...prev, value: e.target.value } : null))}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) handlePromptSubmit();
+                if (e.key === 'Escape') setPromptModal(null);
+              }}
+              placeholder={
+                promptModal.kind === 'new-doc'
+                  ? '输入文档名称，如 读书笔记.md'
+                  : promptModal.kind === 'new-folder'
+                    ? '输入文件夹名称'
+                    : '输入新的文档名称'
+              }
+              className="w-full h-9 px-3 rounded-lg border border-[var(--md-line)] bg-[var(--md-bg)] text-[var(--md-ink)] focus:outline-none focus:border-[var(--md-accent)]"
+            />
+            <p className="text-[11.5px] text-[var(--md-muted)] truncate">
+              {promptModal.kind === 'rename'
+                ? `原路径：${promptModal.targetPath}`
+                : promptModal.targetDir
+                  ? `位置：${promptModal.targetDir}`
+                  : '尚未选择工作区，将先创建本地草稿'}
+            </p>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setPromptModal(null)}
+                className="px-3.5 py-1.5 rounded-lg border border-[var(--md-line)] text-[var(--md-ink)] cursor-pointer hover:bg-[var(--md-side)]"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={handlePromptSubmit}
+                className="px-4 py-1.5 rounded-lg bg-[var(--md-accent)] text-white font-medium cursor-pointer hover:opacity-90"
+              >
+                {promptModal.kind === 'rename' ? '确认重命名' : '创建'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Lightbox for Images & Mermaid */}
+      <LightboxModal payload={lightbox} onClose={() => setLightbox(null)} />
+
+      {/* Drag Overlay */}
+      {isFileDragging && (
+        <div className="fixed inset-0 z-50 pointer-events-none flex items-center justify-center bg-[color-mix(in_srgb,var(--md-accent)_12%,transparent)] border-2 border-dashed border-[var(--md-accent)] m-2 rounded-2xl">
+          <div className="px-5 py-3 rounded-xl bg-[var(--md-elevated)] shadow-lg text-[14px] font-medium text-[var(--md-accent)]">
+            松开以打开 Markdown 文档或切换工作区
+          </div>
+        </div>
+      )}
+
+      {/* Toast */}
+      {toast && (
+        <div
+          role={toast.error ? 'alert' : 'status'}
+          className={`animate-pop fixed bottom-9 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl text-[12.5px] shadow-xl border ${
+            toast.error
+              ? 'bg-[#b42318] text-white border-[#912018]'
+              : 'bg-[var(--md-elevated)] text-[var(--md-ink)] border-[var(--md-line)]'
+          }`}
+        >
+          {toast.text}
+        </div>
+      )}
+    </div>
+  );
+};

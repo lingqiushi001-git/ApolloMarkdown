@@ -1,0 +1,33 @@
+const {Document,Packer,Paragraph,TextRun,HeadingLevel,Table,TableRow,TableCell,ImageRun,ExternalHyperlink,WidthType,BorderStyle,ShadingType}=require('docx');
+async function makeWord(blocks){
+ const runs=values=>(values||[]).flatMap(run=>{
+  if(run.image){const match=/^data:image\/(png|jpeg|gif|bmp);base64,(.+)$/s.exec(run.image);if(!match)return [new TextRun('[图片：该格式请使用 HTML 或 PDF 导出]')];const scale=Math.min(1,580/Math.max(1,run.width),650/Math.max(1,run.height));return [new ImageRun({type:match[1]==='jpeg'?'jpg':match[1],data:Buffer.from(match[2],'base64'),transformation:{width:Math.max(1,Math.round(run.width*scale)),height:Math.max(1,Math.round(run.height*scale))}})]}
+  const children=String(run.text||'').split(/\r?\n/).map((text,index)=>new TextRun({text,bold:!!run.bold,italics:!!run.italics,strike:!!run.strike,...(index?{break:1}:{}),...(run.code?{font:'SF Mono',shading:{type:ShadingType.CLEAR,fill:'F5F6F7'}}:{})}));return run.link&&/^https?:/i.test(run.link)?[new ExternalHyperlink({link:run.link,children})]:children;
+ });
+ const children=(blocks||[]).map(block=>block.type==='table'?new Table({width:{size:100,type:WidthType.PERCENTAGE},rows:(block.rows||[]).map(row=>new TableRow({children:row.map(cell=>new TableCell({children:[new Paragraph({children:runs(cell)})]}))}))}):new Paragraph({children:runs(block.runs),...(block.type==='heading'?{heading:HeadingLevel['HEADING_'+Math.min(6,block.level)]}:{}),...(block.code?{style:'Code',shading:{type:ShadingType.CLEAR,fill:'F5F6F7'},spacing:{before:120,after:160}}:{}),...(block.quote?{indent:{left:360},border:{left:{style:BorderStyle.SINGLE,size:18,color:'296D64',space:8}},spacing:{before:100,after:160}}:{spacing:{after:160}})}));
+ return Packer.toBuffer(new Document({creator:'ApolloMarkdown',styles:{default:{document:{run:{font:'PingFang SC',size:24},paragraph:{spacing:{line:360}}}}},sections:[{children}]}));
+}
+async function renderExport({BrowserWindow,html,format}){
+ const win=new BrowserWindow({show:false,width:1000,height:800,enableLargerThanScreen:true,webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false,javascript:true,offscreen:true,backgroundThrottling:false}});
+ try{
+  win.webContents.setWindowOpenHandler(()=>({action:'deny'}));win.webContents.on('will-navigate',e=>e.preventDefault());
+  await win.loadURL('data:text/html;charset=utf-8,'+encodeURIComponent(html));
+  await win.webContents.executeJavaScript('Promise.all([document.fonts.ready,...Array.from(document.images).map(i=>i.decode().catch(()=>null))]).then(()=>true)');
+  if(format==='pdf')return await win.webContents.printToPDF({printBackground:true,preferCSSPageSize:true,pageSize:'A4'});
+  const height=await win.webContents.executeJavaScript('Math.ceil(document.documentElement.scrollHeight)');
+  if(height>30000)throw new Error('文档过长，PNG 高度超过 30000 像素，请使用 PDF 或分段导出。');
+  try{win.webContents.debugger.attach('1.3');await win.webContents.debugger.sendCommand('Emulation.setDeviceMetricsOverride',{width:1000,height:Math.max(100,height),deviceScaleFactor:2,mobile:false})}catch{}
+  win.setContentSize(1000,Math.max(100,height));await win.webContents.executeJavaScript('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+  return (await win.webContents.capturePage({x:0,y:0,width:1000,height:Math.max(100,height)})).toPNG();
+ }finally{try{if(win.webContents.debugger?.isAttached())win.webContents.debugger.detach()}catch{}win.destroy()}
+}
+async function printHTML({BrowserWindow,parent,html}){
+ const win=new BrowserWindow({show:false,parent,width:1000,height:800,webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false,javascript:true,backgroundThrottling:false}});
+ try{
+  win.webContents.setWindowOpenHandler(()=>({action:'deny'}));win.webContents.on('will-navigate',e=>e.preventDefault());
+  await win.loadURL('data:text/html;charset=utf-8,'+encodeURIComponent(html));
+  await win.webContents.executeJavaScript('Promise.all([document.fonts.ready,...Array.from(document.images).map(i=>i.decode().catch(()=>null))]).then(()=>true)');
+  await new Promise((resolve,reject)=>win.webContents.print({silent:false,printBackground:true},(_,reason)=>{if(reason&&reason!=='cancelled'&&reason!=='Print job canceled')reject(new Error(reason));else resolve()}));
+ }finally{win.destroy()}
+}
+module.exports={makeWord,renderExport,printHTML};

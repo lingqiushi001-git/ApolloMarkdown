@@ -1,0 +1,434 @@
+import { Marked, type Token } from 'marked';
+import DOMPurify from 'dompurify';
+import type { HeadingItem } from '../types';
+
+const mermaidCache = new Map<string, string>();
+let mermaidInstance: typeof import('mermaid').default | null = null;
+let hljsInstance: typeof import('highlight.js/lib/common').default | null = null;
+let katexRenderFn: ((elem: HTMLElement, options?: Record<string, unknown>) => void) | null = null;
+let diagramCounter = 0;
+
+const CALLOUT_META: Record<string, { label: string; cls: string }> = {
+  NOTE: { label: '说明 · NOTE', cls: 'callout-note' },
+  TIP: { label: '提示 · TIP', cls: 'callout-tip' },
+  IMPORTANT: { label: '重要 · IMPORTANT', cls: 'callout-important' },
+  WARNING: { label: '注意 · WARNING', cls: 'callout-warning' },
+  CAUTION: { label: '警告 · CAUTION', cls: 'callout-caution' },
+};
+
+function escapeHtml(s: string): string {
+  return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] || c));
+}
+
+function countLines(s: string): number {
+  let n = 0;
+  for (let i = 0; i < s.length; i++) if (s.charCodeAt(i) === 10) n++;
+  return n;
+}
+
+export interface ParsedBlock {
+  token: Token;
+  raw: string;
+  line: number;
+  endLine: number;
+}
+
+export function parseMarkdownBlocks(text: string): { blocks: ParsedBlock[]; headings: HeadingItem[] } {
+  const normalized = text.replace(/\r\n/g, '\n');
+  const marked = new Marked({ gfm: true, breaks: false });
+  const tokens = marked.lexer(normalized);
+  const blocks: ParsedBlock[] = [];
+  const headings: HeadingItem[] = [];
+
+  let currentLine = 1;
+  let headingIdx = 0;
+
+  for (const token of tokens) {
+    const raw = token.raw || '';
+    const lineSpan = countLines(raw);
+    const startLine = currentLine;
+    const endLine = Math.max(startLine, startLine + lineSpan - (raw.endsWith('\n') ? 1 : 0));
+    currentLine += lineSpan;
+
+    if (token.type === 'space') continue;
+
+    if (token.type === 'heading') {
+      const hToken = token as Token & { depth: number; text: string };
+      headings.push({
+        id: `heading-${headingIdx++}`,
+        text: hToken.text.replace(/[*`_~]/g, ''),
+        level: hToken.depth,
+        line: startLine,
+      });
+    }
+
+    blocks.push({ token, raw, line: startLine, endLine });
+  }
+
+  return { blocks, headings };
+}
+
+export function extractHeadingsFast(text: string): HeadingItem[] {
+  const { headings } = parseMarkdownBlocks(text);
+  return headings;
+}
+
+/**
+ * Toggle the N-th task list checkbox (`- [ ]` / `- [x]`) in raw Markdown,
+ * ignoring fenced code blocks.
+ */
+export function toggleTaskCheckboxInMarkdown(text: string, targetIndex: number): string {
+  const lines = text.split('\n');
+  let inFence = false;
+  let fenceChar = '';
+  let idx = 0;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const fenceMatch = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+    if (fenceMatch) {
+      if (!inFence) {
+        inFence = true;
+        fenceChar = fenceMatch[1][0];
+      } else if (fenceMatch[1][0] === fenceChar) {
+        inFence = false;
+      }
+      continue;
+    }
+    if (inFence) continue;
+
+    const taskMatch = /^(\s*(?:[-*+]|\d+\.)\s+\[)([ xX])(\]\s+)/.exec(line);
+    if (taskMatch) {
+      if (idx === targetIndex) {
+        const nextMark = taskMatch[2] === ' ' ? 'x' : ' ';
+        lines[i] = taskMatch[1] + nextMark + taskMatch[3] + line.slice(taskMatch[0].length);
+        return lines.join('\n');
+      }
+      idx++;
+    }
+  }
+  return text;
+}
+
+async function getHljs() {
+  if (!hljsInstance) {
+    const mod = await import('highlight.js/lib/common');
+    hljsInstance = mod.default;
+  }
+  return hljsInstance;
+}
+
+async function getKatexAutoRender() {
+  if (!katexRenderFn) {
+    const mod = (await import('katex/contrib/auto-render')) as unknown as {
+      default?: (elem: HTMLElement, options?: Record<string, unknown>) => void;
+    };
+    katexRenderFn = mod.default || (mod as unknown as (elem: HTMLElement, options?: Record<string, unknown>) => void);
+  }
+  return katexRenderFn;
+}
+
+async function getMermaid(dark: boolean) {
+  if (!mermaidInstance) {
+    const mod = await import('mermaid');
+    mermaidInstance = mod.default;
+  }
+  mermaidInstance.initialize({
+    startOnLoad: false,
+    htmlLabels: false,
+    flowchart: { htmlLabels: false },
+    securityLevel: 'strict',
+    theme: dark ? 'dark' : 'default',
+    maxTextSize: 50000,
+    suppressErrorRendering: true,
+  });
+  return mermaidInstance;
+}
+
+function transformCalloutHtml(html: string): string {
+  const m = /^<blockquote>\s*<p>\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:<br\s*\/?>|\s*\n)?([\s\S]*?)<\/p>([\s\S]*)<\/blockquote>\s*$/i.exec(
+    html.trim()
+  );
+  if (!m) return html;
+  const kind = m[1].toUpperCase();
+  const meta = CALLOUT_META[kind];
+  if (!meta) return html;
+  const firstBody = m[2].trim();
+  const rest = m[3] || '';
+  const bodyHtml = (firstBody ? `<p>${firstBody}</p>` : '') + rest;
+  return `<div class="callout ${meta.cls}"><div class="callout-title">${meta.label}</div><div class="callout-body">${bodyHtml}</div></div>`;
+}
+
+function renderSingleBlockHtml(token: Token, headingId?: string): string {
+  const marked = new Marked({ gfm: true, breaks: false });
+  marked.use({
+    renderer: {
+      heading(t) {
+        const idAttr = headingId ? ` id="${headingId}"` : '';
+        return `<h${t.depth}${idAttr}>${this.parser.parseInline(t.tokens)}</h${t.depth}>`;
+      },
+      code(t) {
+        const lang = (t.lang || '').split(/\s+/)[0];
+        const cls = lang ? ` class="language-${escapeHtml(lang)}"` : '';
+        return `<pre data-lang="${escapeHtml(lang)}"><code${cls}>${escapeHtml(t.text)}</code></pre>`;
+      },
+    },
+  });
+  let html = marked.parser([token]);
+  if (token.type === 'blockquote') {
+    html = transformCalloutHtml(html);
+  }
+  return DOMPurify.sanitize(html, {
+    FORBID_TAGS: ['style', 'form', 'button', 'textarea', 'iframe', 'object', 'embed', 'video', 'audio'],
+    FORBID_ATTR: ['style', 'data-line', 'data-end-line'],
+    ALLOW_DATA_ATTR: true,
+  });
+}
+
+async function enhanceBlockElement(
+  el: HTMLElement,
+  raw: string,
+  docInfo: { id: string; path: string | null },
+  dark: boolean,
+  isStale: () => boolean
+): Promise<void> {
+  // Rewrite local images to a-image:// protocol
+  for (const img of el.querySelectorAll('img')) {
+    const src = img.getAttribute('src') || '';
+    img.loading = 'lazy';
+    if (!/^(https?:|data:|a-image:)/i.test(src)) {
+      const params = new URLSearchParams({ src, ...(docInfo.path ? { doc: docInfo.path } : { draft: docInfo.id }) });
+      img.src = `a-image://local/?${params.toString()}`;
+    }
+    img.onerror = () => {
+      img.alt = `图片无法显示：${img.alt || src}`;
+      img.classList.add('broken-image');
+    };
+  }
+
+  // Enable interactive task checkboxes (only checkbox inputs are allowed)
+  for (const input of el.querySelectorAll('input')) {
+    if (input.type === 'checkbox') {
+      input.disabled = false;
+      input.classList.add('task-checkbox');
+    } else {
+      input.remove();
+    }
+  }
+
+  const tasks: Promise<void>[] = [];
+
+  // Code highlighting, language badge & copy button
+  const codeEls = [...el.querySelectorAll('pre code')];
+  const mermaidEls = codeEls.filter((c) => c.classList.contains('language-mermaid'));
+  const regularCodes = codeEls.filter((c) => !c.classList.contains('language-mermaid'));
+
+  if (regularCodes.length > 0) {
+    tasks.push(
+      getHljs().then((hljs) => {
+        if (isStale()) return;
+        for (const codeEl of regularCodes) {
+          const lang = [...codeEl.classList].find((c) => c.startsWith('language-'))?.slice(9) || '';
+          if (lang && hljs.getLanguage(lang)) {
+            codeEl.innerHTML = hljs.highlight(codeEl.textContent || '', { language: lang }).value;
+          }
+          const pre = codeEl.parentElement;
+          if (pre && !pre.querySelector('.code-actions')) {
+            const bar = document.createElement('div');
+            bar.className = 'code-actions';
+            if (lang) {
+              const badge = document.createElement('span');
+              badge.className = 'code-lang';
+              badge.textContent = lang;
+              bar.appendChild(badge);
+            }
+            const btn = document.createElement('button');
+            btn.className = 'copy-code';
+            btn.type = 'button';
+            btn.textContent = '复制';
+            btn.onclick = async () => {
+              await navigator.clipboard.writeText(codeEl.textContent || '');
+              btn.textContent = '已复制';
+              setTimeout(() => {
+                btn.textContent = '复制';
+              }, 1400);
+            };
+            bar.appendChild(btn);
+            pre.appendChild(bar);
+          }
+        }
+      })
+    );
+  }
+
+  // KaTeX math
+  if (/\$|\\\(|\\\[/.test(raw)) {
+    tasks.push(
+      getKatexAutoRender().then((renderMath) => {
+        if (isStale()) return;
+        renderMath(el, {
+          delimiters: [
+            { left: '$$', right: '$$', display: true },
+            { left: '$', right: '$', display: false },
+            { left: '\\(', right: '\\)', display: false },
+            { left: '\\[', right: '\\]', display: true },
+          ],
+          throwOnError: false,
+          trust: false,
+          strict: 'ignore',
+        });
+      })
+    );
+  }
+
+  // Mermaid diagrams
+  if (mermaidEls.length > 0) {
+    tasks.push(
+      (async () => {
+        const themeKey = dark ? 'dark' : 'default';
+        for (const codeEl of mermaidEls) {
+          if (isStale()) return;
+          const src = codeEl.textContent || '';
+          const cacheKey = `${themeKey}:${src}`;
+          const fig = document.createElement('figure');
+          fig.className = 'mermaid';
+          fig.title = '点击放大查看图表';
+          let svg = mermaidCache.get(cacheKey);
+          if (svg) {
+            fig.innerHTML = svg;
+            codeEl.parentElement?.replaceWith(fig);
+          } else {
+            try {
+              const mermaid = await getMermaid(dark);
+              if (isStale()) return;
+              const { svg: rendered } = await mermaid.render(`diagram-${++diagramCounter}`, src);
+              if (isStale()) return;
+              svg = DOMPurify.sanitize(rendered, {
+                USE_PROFILES: { svg: true, svgFilters: true },
+                ADD_TAGS: ['foreignObject'],
+                ADD_ATTR: ['xmlns'],
+              });
+              if (mermaidCache.size > 120) {
+                const firstKey = mermaidCache.keys().next().value;
+                if (firstKey) mermaidCache.delete(firstKey);
+              }
+              mermaidCache.set(cacheKey, svg);
+              fig.innerHTML = svg;
+              codeEl.parentElement?.replaceWith(fig);
+            } catch {
+              if (isStale()) return;
+              const err = document.createElement('div');
+              err.className = 'render-error';
+              err.textContent = '流程图语法有误，请在编辑模式检查。';
+              codeEl.parentElement?.prepend(err);
+            }
+          }
+        }
+      })()
+    );
+  }
+
+  await Promise.allSettled(tasks);
+}
+
+const renderVersions = new WeakMap<HTMLElement, number>();
+
+export async function renderMarkdownIncremental(
+  container: HTMLElement,
+  text: string,
+  docInfo: { id: string; path: string | null },
+  dark: boolean
+): Promise<HeadingItem[]> {
+  const version = (renderVersions.get(container) || 0) + 1;
+  renderVersions.set(container, version);
+  const isStale = () => renderVersions.get(container) !== version;
+
+  const { blocks, headings } = parseMarkdownBlocks(text);
+  const existingChildren = [...container.children] as HTMLElement[];
+
+  let headingCursor = 0;
+  const enhanceQueue: Promise<void>[] = [];
+
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
+    const headingId = b.token.type === 'heading' ? headings[headingCursor++]?.id : undefined;
+    const blockKey = `${docInfo.path || docInfo.id}|${dark ? 'd' : 'l'}|${headingId || ''}|${b.raw}`;
+
+    const existing = existingChildren[i];
+    if (existing && existing.dataset.blockKey === blockKey) {
+      existing.dataset.line = String(b.line);
+      existing.dataset.endLine = String(b.endLine);
+      continue;
+    }
+
+    const wrapper = document.createElement('div');
+    wrapper.className = 'md-block';
+    wrapper.dataset.blockKey = blockKey;
+    wrapper.dataset.line = String(b.line);
+    wrapper.dataset.endLine = String(b.endLine);
+    wrapper.innerHTML = renderSingleBlockHtml(b.token, headingId);
+
+    if (existing) {
+      container.replaceChild(wrapper, existing);
+    } else {
+      container.appendChild(wrapper);
+    }
+
+    enhanceQueue.push(enhanceBlockElement(wrapper, b.raw, docInfo, dark, isStale));
+  }
+
+  while (container.children.length > blocks.length) {
+    container.lastElementChild?.remove();
+  }
+
+  await Promise.allSettled(enhanceQueue);
+
+  // Re-index all task checkboxes across the document so clicking toggles the exact Markdown line
+  if (!isStale()) {
+    let taskIdx = 0;
+    for (const cb of container.querySelectorAll<HTMLInputElement>('input.task-checkbox')) {
+      cb.dataset.taskIndex = String(taskIdx++);
+    }
+  }
+
+  return headings;
+}
+
+export function applySearchHighlights(container: HTMLElement, query: string): void {
+  for (const mark of container.querySelectorAll('mark[data-search]')) {
+    mark.replaceWith(document.createTextNode(mark.textContent || ''));
+  }
+  container.normalize();
+  const q = query.trim();
+  if (!q) return;
+
+  const lowerQ = q.toLocaleLowerCase();
+  const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      return node.parentElement?.closest('.katex,.mermaid,button,.code-actions')
+        ? NodeFilter.FILTER_REJECT
+        : NodeFilter.FILTER_ACCEPT;
+    },
+  });
+
+  const nodes: Text[] = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode as Text);
+
+  for (const node of nodes) {
+    let text = node.textContent || '';
+    let idx = text.toLocaleLowerCase().indexOf(lowerQ);
+    if (idx < 0) continue;
+    const frag = document.createDocumentFragment();
+    while (idx >= 0) {
+      frag.append(document.createTextNode(text.slice(0, idx)));
+      const mark = document.createElement('mark');
+      mark.dataset.search = 'true';
+      mark.textContent = text.slice(idx, idx + q.length);
+      frag.append(mark);
+      text = text.slice(idx + q.length);
+      idx = text.toLocaleLowerCase().indexOf(lowerQ);
+    }
+    frag.append(document.createTextNode(text));
+    node.replaceWith(frag);
+  }
+}
