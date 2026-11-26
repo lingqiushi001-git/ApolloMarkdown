@@ -1,6 +1,7 @@
 node_modules/
 dist/
 release/
+.apollo-ui/
 *.log
 .DS_Store
 .env

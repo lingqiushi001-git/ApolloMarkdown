@@ -147,36 +147,41 @@ export async function buildExportPayload(doc: DocTab, settings: AppSettings): Pr
     }
 
     for (const el of topElements) {
-      const tag = el.tagName;
+      const targetEl = el.classList.contains('table-wrap')
+        ? el.querySelector('table') || el
+        : el.classList.contains('code-block')
+          ? el.querySelector('pre') || el
+          : el;
+      const tag = targetEl.tagName;
       if (/^H[1-6]$/.test(tag)) {
-        blocks.push({ type: 'heading', level: Number(tag[1]), runs: collectRuns(el) });
+        blocks.push({ type: 'heading', level: Number(tag[1]), runs: collectRuns(targetEl) });
       } else if (tag === 'TABLE') {
-        const table = el as HTMLTableElement;
+        const table = targetEl as HTMLTableElement;
         blocks.push({
           type: 'table',
           rows: [...table.rows].map((row) => [...row.cells].map((cell) => collectRuns(cell))),
         });
       } else if (tag === 'UL' || tag === 'OL') {
-        const children = [...el.children];
+        const children = [...targetEl.children];
         children.forEach((li, idx) => {
           blocks.push({
             type: 'paragraph',
             runs: [{ text: tag === 'UL' ? '• ' : `${idx + 1}. ` }, ...collectRuns(li)],
           });
         });
-      } else if (tag === 'FIGURE' && el.querySelector('svg')) {
+      } else if (tag === 'FIGURE' && targetEl.querySelector('svg')) {
         try {
-          const png = await svgToPngData(el.querySelector('svg')!);
+          const png = await svgToPngData(targetEl.querySelector('svg')!);
           blocks.push({ type: 'paragraph', runs: [png] });
         } catch {
-          blocks.push({ type: 'paragraph', runs: [{ text: '[流程图] ' + (el.textContent || '').trim() }] });
+          blocks.push({ type: 'paragraph', runs: [{ text: '[流程图] ' + (targetEl.textContent || '').trim() }] });
         }
       } else {
         blocks.push({
           type: 'paragraph',
-          runs: collectRuns(el),
+          runs: collectRuns(targetEl),
           code: tag === 'PRE',
-          quote: tag === 'BLOCKQUOTE',
+          quote: tag === 'BLOCKQUOTE' || targetEl.classList.contains('callout'),
         });
       }
     }
@@ -220,10 +225,13 @@ export async function buildExportPayload(doc: DocTab, settings: AppSettings): Pr
         color: ${surface.ink};
         --md-bg: ${surface.bg};
         --md-side: ${surface.side};
+        --md-elevated: ${surface.elevated};
         --md-ink: ${surface.ink};
+        --md-secondary: ${surface.secondary};
         --md-muted: ${surface.muted};
         --md-line: ${surface.line};
         --md-code-bg: ${surface.codeBg};
+        --md-code-head: ${surface.codeHead};
         --md-accent: ${accent.accent};
         --md-tint: ${accent.tint};
         --read-size: ${settings.size}px;

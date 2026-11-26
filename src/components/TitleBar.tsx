@@ -1,9 +1,11 @@
-import React from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   Columns2,
   Eye,
   Link2,
+  Maximize2,
+  Minimize2,
   MoveHorizontal,
   Palette,
   PanelLeft,
@@ -22,6 +24,7 @@ interface TitleBarProps {
   activeTabId: string | null;
   activeTab: DocTab | null;
   settings: AppSettings;
+  zenMode: boolean;
   appearanceOpen: boolean;
   searchOpen: boolean;
   onSelectTab: (id: string) => void;
@@ -31,6 +34,7 @@ interface TitleBarProps {
   onChangeMode: (mode: ViewMode) => void;
   onToggleSidebar: () => void;
   onToggleOutline: () => void;
+  onToggleZen: () => void;
   onToggleSearch: () => void;
   onToggleAppearance: () => void;
   onOpenSettings: () => void;
@@ -39,12 +43,19 @@ interface TitleBarProps {
   onCycleWidth: () => void;
 }
 
+const MODES: { id: ViewMode; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+  { id: 'read', label: '阅读', icon: Eye },
+  { id: 'edit', label: '编辑', icon: Pencil },
+  { id: 'split', label: '对照', icon: Columns2 },
+];
+
 export const TitleBar: React.FC<TitleBarProps> = ({
   platform,
   tabs,
   activeTabId,
   activeTab,
   settings,
+  zenMode,
   appearanceOpen,
   searchOpen,
   onSelectTab,
@@ -54,6 +65,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   onChangeMode,
   onToggleSidebar,
   onToggleOutline,
+  onToggleZen,
   onToggleSearch,
   onToggleAppearance,
   onOpenSettings,
@@ -62,7 +74,52 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   onCycleWidth,
 }) => {
   const isMac = platform === 'darwin';
-  const mode = activeTab?.mode || 'read';
+  const hasDoc = !!activeTab;
+  const mode: ViewMode = activeTab?.mode || 'read';
+
+  const segRef = useRef<HTMLDivElement>(null);
+  const modeBtnRefs = useRef<Record<ViewMode, HTMLButtonElement | null>>({
+    read: null,
+    edit: null,
+    split: null,
+  });
+  const [sliderStyle, setSliderStyle] = useState<{ width: number; x: number; visible: boolean }>({
+    width: 0,
+    x: 0,
+    visible: false,
+  });
+
+  const measureSlider = () => {
+    const btn = modeBtnRefs.current[mode];
+    if (!btn || !hasDoc) {
+      setSliderStyle((prev) => ({ ...prev, visible: false }));
+      return;
+    }
+    setSliderStyle({
+      width: btn.offsetWidth,
+      x: btn.offsetLeft - 2,
+      visible: true,
+    });
+  };
+
+  useLayoutEffect(() => {
+    measureSlider();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, hasDoc]);
+
+  useEffect(() => {
+    const seg = segRef.current;
+    if (!seg) return;
+    const ro = new ResizeObserver(measureSlider);
+    ro.observe(seg);
+    window.addEventListener('resize', measureSlider);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', measureSlider);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, hasDoc]);
+
   const widthLabel =
     settings.widthMode === 'full' || settings.widthMode === 'adaptive'
       ? '平铺'
@@ -75,15 +132,15 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             : '居中';
 
   const iconBtn = (active = false) =>
-    `no-drag inline-flex items-center justify-center w-7 h-7 rounded-md transition-colors cursor-pointer ${
+    `no-drag inline-flex items-center justify-center w-7 h-7 rounded-[7px] transition-all duration-140 cursor-pointer active:scale-95 disabled:opacity-35 disabled:cursor-default disabled:pointer-events-none ${
       active
         ? 'bg-[var(--md-tint)] text-[var(--md-accent)]'
-        : 'text-[var(--md-muted)] hover:text-[var(--md-ink)] hover:bg-[color-mix(in_srgb,var(--md-ink)_7%,transparent)]'
+        : 'text-[var(--md-muted)] hover:text-[var(--md-ink)] hover:bg-[var(--md-hover)]'
     }`;
 
   return (
     <header
-      className={`drag-region flex items-center h-[42px] shrink-0 border-b border-[var(--md-line)] bg-[var(--md-side)] select-none pr-3 gap-2 ${
+      className={`editorial-titlebar drag-region flex items-center h-[42px] shrink-0 border-b border-[var(--md-line)] bg-[var(--md-side)] select-none pr-3 gap-2 z-20 ${
         isMac ? 'pl-[78px]' : 'pl-3'
       }`}
     >
@@ -91,9 +148,9 @@ export const TitleBar: React.FC<TitleBarProps> = ({
       <div className="flex items-center gap-1 shrink-0">
         <button
           type="button"
-          className={iconBtn(settings.sidebar)}
+          className={iconBtn(settings.sidebar && !zenMode)}
           onClick={onToggleSidebar}
-          title={settings.sidebar ? '收起工作区 (⌘\\)' : '展开工作区 (⌘\\)'}
+          title={settings.sidebar && !zenMode ? '收起工作区 (⌘\\)' : '展开工作区 (⌘\\)'}
           aria-label="切换工作区侧栏"
         >
           <PanelLeft className="w-[15px] h-[15px]" />
@@ -101,12 +158,18 @@ export const TitleBar: React.FC<TitleBarProps> = ({
       </div>
 
       {/* Center: Scrollable compact tabs */}
-      <div className="no-drag flex items-center flex-1 min-w-0 h-full overflow-x-auto gap-1 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <div
+        role="tablist"
+        aria-label="已打开文档"
+        className="no-drag flex items-center flex-1 min-w-0 h-full overflow-x-auto gap-1 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      >
         {tabs.map((tab) => {
           const active = tab.id === activeTabId;
           return (
             <div
               key={tab.id}
+              role="tab"
+              aria-selected={active}
               onClick={() => onSelectTab(tab.id)}
               onMouseDown={(e) => {
                 if (e.button === 1) {
@@ -116,15 +179,16 @@ export const TitleBar: React.FC<TitleBarProps> = ({
               }}
               onContextMenu={(e) => onTabContextMenu(e, tab.id)}
               title={tab.path || '未命名草稿'}
-              className={`group flex items-center gap-1.5 h-[28px] max-w-[190px] pl-2.5 pr-1.5 rounded-md text-[12.5px] cursor-pointer shrink-0 transition-all border ${
+              className={`group flex items-center gap-1.5 h-[28px] max-w-[196px] pl-2.5 pr-1.5 rounded-[7px] text-[12.5px] cursor-pointer shrink-0 transition-all border ${
                 active
-                  ? 'bg-[var(--md-bg)] text-[var(--md-ink)] border-[var(--md-line)] shadow-[0_1px_2px_rgba(0,0,0,0.04)] font-medium'
-                  : 'bg-transparent text-[var(--md-muted)] border-transparent hover:bg-[color-mix(in_srgb,var(--md-ink)_5%,transparent)] hover:text-[var(--md-ink)]'
+                  ? 'bg-[var(--md-elevated)] text-[var(--md-ink)] border-[var(--md-line)] shadow-[0_1px_2px_rgba(0,0,0,0.05)] font-medium'
+                  : 'bg-transparent text-[var(--md-muted)] border-transparent hover:bg-[var(--md-hover)] hover:text-[var(--md-ink)]'
               }`}
             >
               {tab.dirty && (
                 <span
                   className="w-1.5 h-1.5 rounded-full shrink-0"
+                  title={tab.conflict ? '存在外部修改冲突' : '有未保存修改'}
                   style={{ background: tab.conflict ? '#d94848' : 'var(--md-accent)' }}
                 />
               )}
@@ -136,8 +200,8 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                   onCloseTab(tab.id);
                 }}
                 aria-label={`关闭 ${tab.name}`}
-                className="inline-flex items-center justify-center w-4 h-4 rounded hover:bg-[color-mix(in_srgb,var(--md-ink)_12%,transparent)] opacity-0 group-hover:opacity-100 transition-opacity shrink-0"
-                style={{ opacity: active ? 0.7 : undefined }}
+                className="inline-flex items-center justify-center w-4 h-4 rounded hover:bg-[var(--md-hover)] text-[var(--md-muted)] hover:text-[var(--md-ink)] opacity-0 group-hover:opacity-75 hover:!opacity-100 transition-opacity shrink-0"
+                style={{ opacity: active ? 0.72 : undefined }}
               >
                 <X className="w-3 h-3" />
               </button>
@@ -150,74 +214,81 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           onClick={onNewDoc}
           title="新建文档 (⌘N)"
           aria-label="新建文档"
-          className="inline-flex items-center justify-center w-6 h-6 rounded-md text-[var(--md-muted)] hover:text-[var(--md-ink)] hover:bg-[color-mix(in_srgb,var(--md-ink)_7%,transparent)] shrink-0 cursor-pointer"
+          className="inline-flex items-center justify-center w-7 h-7 rounded-[7px] text-[var(--md-muted)] hover:text-[var(--md-ink)] hover:bg-[var(--md-hover)] shrink-0 cursor-pointer transition-colors"
         >
-          <Plus className="w-3.5 h-3.5" />
+          <Plus className="w-[15px] h-[15px]" />
         </button>
       </div>
 
-      {/* Right: Mode segmented control + utilities */}
+      {/* Right: Mode segmented control with sliding indicator + utilities */}
       <div className="no-drag flex items-center gap-1.5 shrink-0">
-        {activeTab && mode === 'read' && (
+        {hasDoc && mode === 'read' && (
           <button
             type="button"
             onClick={onCycleWidth}
             title="点击快速切换阅读版宽：居中 → 宽屏 → 超宽 → 平铺"
-            className="inline-flex items-center gap-1 px-2 h-[26px] rounded-md border border-[var(--md-line)] bg-[var(--md-bg)] text-[11.5px] text-[var(--md-muted)] hover:text-[var(--md-ink)] hover:border-[var(--md-accent)] cursor-pointer transition-colors"
+            className="inline-flex items-center gap-1.5 px-2 h-[26px] rounded-[6px] border border-[var(--md-line)] bg-[var(--md-elevated)] text-[11.5px] text-[var(--md-secondary)] hover:text-[var(--md-ink)] hover:border-[var(--md-accent)] cursor-pointer transition-colors"
           >
             <MoveHorizontal className="w-3 h-3 text-[var(--md-accent)]" />
             <span>{widthLabel}</span>
           </button>
         )}
 
-        {activeTab && mode === 'split' && (
-          <div className="flex items-center gap-0.5 mr-1 px-1 py-0.5 rounded-md border border-[var(--md-line)] bg-[var(--md-bg)]">
+        {hasDoc && mode === 'split' && (
+          <div className="flex items-center gap-1 mr-0.5">
             <button
               type="button"
               onClick={onToggleSync}
               title={settings.sync ? '滚动联动已开启' : '滚动联动已关闭'}
-              className={`inline-flex items-center gap-1 px-1.5 h-[22px] rounded text-[11px] cursor-pointer transition-colors ${
-                settings.sync ? 'bg-[var(--md-tint)] text-[var(--md-accent)] font-medium' : 'text-[var(--md-muted)] hover:text-[var(--md-ink)]'
+              className={`inline-flex items-center gap-1 px-2 h-[26px] rounded-[6px] border text-[11.5px] cursor-pointer transition-colors ${
+                settings.sync
+                  ? 'bg-[var(--md-tint)] border-transparent text-[var(--md-accent)] font-medium'
+                  : 'bg-[var(--md-elevated)] border-[var(--md-line)] text-[var(--md-secondary)] hover:text-[var(--md-ink)]'
               }`}
             >
               <Link2 className="w-3 h-3" />
-              <span>联动</span>
+              <span className="hidden sm:inline">联动</span>
             </button>
             <button
               type="button"
               onClick={onSwapSplit}
               title="交换编辑与阅读位置"
-              className="inline-flex items-center justify-center w-[22px] h-[22px] rounded text-[var(--md-muted)] hover:text-[var(--md-ink)] cursor-pointer"
+              aria-label="交换分屏位置"
+              className={iconBtn(false)}
             >
-              <ArrowLeftRight className="w-3 h-3" />
+              <ArrowLeftRight className="w-3.5 h-3.5" />
             </button>
           </div>
         )}
 
-        {/* Segmented Mode Control */}
+        {/* Segmented Mode Control with Continuous Sliding Pill */}
         <div
-          className="flex items-center p-0.5 rounded-lg border border-[var(--md-line)] bg-[color-mix(in_srgb,var(--md-ink)_4%,transparent)]"
+          ref={segRef}
+          className="relative inline-flex items-center p-[2px] rounded-[8px] border border-[var(--md-line)] bg-[var(--md-hover)]"
           role="group"
           aria-label="视图模式"
         >
-          {(
-            [
-              { id: 'read', label: '阅读', icon: Eye },
-              { id: 'edit', label: '编辑', icon: Pencil },
-              { id: 'split', label: '对照', icon: Columns2 },
-            ] as const
-          ).map(({ id, label, icon: Icon }) => {
-            const selected = !!activeTab && mode === id;
+          <div
+            className="mode-slider"
+            style={{
+              width: `${sliderStyle.width}px`,
+              transform: `translateX(${sliderStyle.x}px)`,
+              opacity: sliderStyle.visible ? 1 : 0,
+            }}
+          />
+          {MODES.map(({ id, label, icon: Icon }) => {
+            const selected = hasDoc && mode === id;
             return (
               <button
                 key={id}
+                ref={(el) => {
+                  modeBtnRefs.current[id] = el;
+                }}
                 type="button"
-                disabled={!activeTab}
+                disabled={!hasDoc}
                 onClick={() => onChangeMode(id)}
-                className={`inline-flex items-center gap-1 px-2 h-[24px] rounded-md text-[12px] transition-all cursor-pointer disabled:opacity-40 disabled:cursor-default ${
-                  selected
-                    ? 'bg-[var(--md-bg)] text-[var(--md-ink)] font-medium shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
-                    : 'text-[var(--md-muted)] hover:text-[var(--md-ink)]'
+                className={`relative z-[1] inline-flex items-center gap-1 px-2 h-[23px] rounded-[6px] text-[11.5px] transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-default ${
+                  selected ? 'text-[var(--md-ink)] font-semibold' : 'text-[var(--md-muted)] hover:text-[var(--md-ink)]'
                 }`}
               >
                 <Icon className="w-3 h-3" />
@@ -241,9 +312,10 @@ export const TitleBar: React.FC<TitleBarProps> = ({
 
         <button
           type="button"
-          className={iconBtn(settings.outline)}
+          disabled={!hasDoc}
+          className={iconBtn(hasDoc && settings.outline && !zenMode)}
           onClick={onToggleOutline}
-          title="切换目录 (⌘⇧L)"
+          title={hasDoc ? '切换本文目录 (⌘⇧L)' : '打开文档后可查看目录'}
           aria-label="目录"
         >
           <TableOfContents className="w-[15px] h-[15px]" />
@@ -253,10 +325,21 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           type="button"
           className={iconBtn(appearanceOpen)}
           onClick={onToggleAppearance}
-          title="外观、主题色与排版"
+          title="外观、纸面主题与排版"
           aria-label="外观与排版"
         >
           <Palette className="w-[15px] h-[15px]" />
+        </button>
+
+        <button
+          type="button"
+          disabled={!hasDoc}
+          className={iconBtn(hasDoc && zenMode)}
+          onClick={onToggleZen}
+          title={zenMode ? '退出专注阅读模式 (⌥⌘Z)' : '专注阅读模式：收起双侧栏并淡化边栏 (⌥⌘Z)'}
+          aria-label="专注阅读"
+        >
+          {zenMode ? <Minimize2 className="w-[15px] h-[15px]" /> : <Maximize2 className="w-[15px] h-[15px]" />}
         </button>
 
         <button

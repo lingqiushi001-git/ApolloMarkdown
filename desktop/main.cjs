@@ -992,6 +992,7 @@ app.whenReady().then(async () => {
           { type: 'separator' },
           { label: '侧边工作区', accelerator: 'CmdOrCtrl+\\', click: action('sidebar') },
           { label: '标题目录', accelerator: 'CmdOrCtrl+Shift+L', click: action('outline') },
+          { label: '专注阅读模式', accelerator: 'CmdOrCtrl+Alt+Z', click: action('zen') },
           ...(process.platform !== 'darwin'
             ? [{ label: '偏好设置', accelerator: 'CmdOrCtrl+,', click: action('settings') }]
             : [{ type: 'separator' }]),

@@ -1,7 +1,7 @@
 {
   "name": "apollomarkdown",
   "productName": "ApolloMarkdown",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Local-first Markdown reader and editor",
   "author": "Apollo",
   "license": "UNLICENSED",

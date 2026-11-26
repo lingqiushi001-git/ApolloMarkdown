@@ -76,6 +76,9 @@ export const App: React.FC = () => {
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const [headings, setHeadings] = useState<HeadingItem[]>([]);
   const [activeHeadingId, setActiveHeadingId] = useState<string | null>(null);
+  const [readProgress, setReadProgress] = useState(0);
+  const [zenMode, setZenMode] = useState(false);
+  const [splitDragging, setSplitDragging] = useState(false);
 
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -137,7 +140,7 @@ export const App: React.FC = () => {
   // Apply theme, accent, and typography CSS variables
   useEffect(() => {
     const root = document.documentElement;
-    const surface = resolveSurfaceColors(settings.theme);
+    const surface = resolveSurfaceColors(settings.theme, systemDark);
     const accent = resolveAccentColors(settings.accent, dark);
 
     root.dataset.dark = String(dark);
@@ -146,9 +149,14 @@ export const App: React.FC = () => {
     root.style.setProperty('--md-side', surface.side);
     root.style.setProperty('--md-elevated', surface.elevated);
     root.style.setProperty('--md-ink', surface.ink);
+    root.style.setProperty('--md-secondary', surface.secondary);
     root.style.setProperty('--md-muted', surface.muted);
     root.style.setProperty('--md-line', surface.line);
+    root.style.setProperty('--md-line-strong', surface.lineStrong);
     root.style.setProperty('--md-code-bg', surface.codeBg);
+    root.style.setProperty('--md-code-head', surface.codeHead);
+    root.style.setProperty('--md-hover', surface.hover);
+    root.style.setProperty('--md-shadow', surface.shadow);
     root.style.setProperty('--md-accent', accent.accent);
     root.style.setProperty('--md-tint', accent.tint);
     root.style.setProperty('--read-size', `${settings.size}px`);
@@ -158,7 +166,7 @@ export const App: React.FC = () => {
     root.style.setProperty('--read-width', `${settings.width}px`);
     root.style.setProperty('--read-font', getReadingFontFamily(settings.font));
     root.style.setProperty('--code-font', getCodeFontFamily(settings.codeFont));
-  }, [settings, dark]);
+  }, [settings, dark, systemDark]);
 
   const persistSettings = useCallback((next: AppSettings) => {
     if (settingsTimerRef.current) window.clearTimeout(settingsTimerRef.current);
@@ -868,10 +876,21 @@ export const App: React.FC = () => {
             setSettingsOpen((v) => !v);
             break;
           case 'sidebar':
+            setZenMode(false);
             updateSetting('sidebar', !settingsRef.current.sidebar);
             break;
           case 'outline':
+            setZenMode(false);
             updateSetting('outline', !settingsRef.current.outline);
+            break;
+          case 'zen':
+            if (tab) {
+              setZenMode((v) => {
+                const next = !v;
+                showToast(next ? '已进入专注阅读模式' : '已退出专注模式');
+                return next;
+              });
+            }
             break;
           case 'search':
             setSearchScope('local');
@@ -891,6 +910,7 @@ export const App: React.FC = () => {
             break;
           case 'split':
             if (tab) {
+              if (window.innerWidth <= 1360) updateSetting('outline', false);
               setTabs((prev) => prev.map((t) => (t.id === tab.id ? { ...t, mode: 'split' } : t)));
             }
             break;
@@ -930,13 +950,18 @@ export const App: React.FC = () => {
     updateSetting,
   ]);
 
-  // Global keyboard shortcuts (Cmd+P Quick Open, Cmd+1..9 Tab Switch)
+  // Global keyboard shortcuts (Cmd+P Quick Open, Cmd+1..9 Tab Switch, Alt+Cmd+Z Zen Mode)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
       if (mod && e.key.toLowerCase() === 'p' && !e.shiftKey) {
         e.preventDefault();
         setQuickOpen((v) => !v);
+      } else if (mod && e.altKey && e.key.toLowerCase() === 'z') {
+        if (tabsRef.current.some((t) => t.id === activeTabIdRef.current)) {
+          e.preventDefault();
+          setZenMode((v) => !v);
+        }
       } else if (mod && !e.shiftKey && !e.altKey && /^[1-9]$/.test(e.key)) {
         const idx = Number(e.key) - 1;
         const target = tabsRef.current[idx];
@@ -979,6 +1004,7 @@ export const App: React.FC = () => {
   const startSplitResize = (e: React.PointerEvent) => {
     if (e.button !== 0 || !panesRef.current) return;
     e.preventDefault();
+    setSplitDragging(true);
     const rect = panesRef.current.getBoundingClientRect();
     const onMove = (ev: PointerEvent) => {
       const raw = ((ev.clientX - rect.left) / Math.max(1, rect.width)) * 100;
@@ -986,6 +1012,7 @@ export const App: React.FC = () => {
       updateSetting('editorPercent', Math.max(25, Math.min(75, Math.round(pct))));
     };
     const onUp = () => {
+      setSplitDragging(false);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
     };
@@ -1007,15 +1034,23 @@ export const App: React.FC = () => {
   };
 
   const mode = activeTab?.mode || 'read';
+  const effectiveZen = zenMode && !!activeTab;
   const showEditor = !!activeTab && (mode === 'edit' || mode === 'split');
   const showReader = !activeTab || mode === 'read' || mode === 'split';
-  const showOutline = !!activeTab && settings.outline;
+  const showSidebar = settings.sidebar && !effectiveZen;
+  const showOutline = !!activeTab && settings.outline && !effectiveZen;
+  const activeHeadingText = useMemo(
+    () => (activeTab && activeHeadingId ? headings.find((h) => h.id === activeHeadingId)?.text || null : null),
+    [activeTab, activeHeadingId, headings]
+  );
 
   const leftPct = settings.swapped ? 100 - settings.editorPercent : settings.editorPercent;
 
   return (
     <div
-      className="flex flex-col h-full w-full overflow-hidden bg-[var(--md-bg)] text-[var(--md-ink)]"
+      className={`app-shell flex flex-col h-full w-full overflow-hidden bg-[var(--md-bg)] text-[var(--md-ink)] ${
+        effectiveZen ? 'zen-active' : ''
+      }`}
       onDragOver={handleWindowDragOver}
       onDragLeave={(e) => {
         if (!e.relatedTarget) setIsFileDragging(false);
@@ -1029,6 +1064,7 @@ export const App: React.FC = () => {
         activeTabId={activeTabId}
         activeTab={activeTab}
         settings={settings}
+        zenMode={effectiveZen}
         appearanceOpen={appearanceOpen}
         searchOpen={searchOpen}
         onSelectTab={setActiveTabId}
@@ -1042,10 +1078,27 @@ export const App: React.FC = () => {
         }}
         onChangeMode={(m) => {
           if (!activeTab) return;
+          if (m === 'split' && window.innerWidth <= 1360) {
+            updateSetting('outline', false);
+          }
           setTabs((prev) => prev.map((t) => (t.id === activeTab.id ? { ...t, mode: m } : t)));
         }}
-        onToggleSidebar={() => updateSetting('sidebar', !settings.sidebar)}
-        onToggleOutline={() => updateSetting('outline', !settings.outline)}
+        onToggleSidebar={() => {
+          setZenMode(false);
+          updateSetting('sidebar', !settings.sidebar);
+        }}
+        onToggleOutline={() => {
+          setZenMode(false);
+          updateSetting('outline', !settings.outline);
+        }}
+        onToggleZen={() => {
+          if (!activeTab) return;
+          setZenMode((v) => {
+            const next = !v;
+            showToast(next ? '已进入专注阅读模式' : '已退出专注模式');
+            return next;
+          });
+        }}
         onToggleSearch={() => {
           setSearchOpen((v) => !v);
           setAppearanceOpen(false);
@@ -1062,7 +1115,7 @@ export const App: React.FC = () => {
 
       {/* Main Workspace Area */}
       <div className="flex flex-1 min-h-0 overflow-hidden relative">
-        {settings.sidebar && (
+        {showSidebar && (
           <Sidebar
             width={settings.navWidth}
             workspaceFolder={workspaceFolder}
@@ -1146,9 +1199,12 @@ export const App: React.FC = () => {
             {mode === 'split' && (
               <div
                 onPointerDown={startSplitResize}
-                onDoubleClick={() => updateSetting('editorPercent', 50)}
-                title="拖拽调整比例，双击恢复均分"
-                className="w-[5px] shrink-0 h-full bg-[var(--md-line)] hover:bg-[var(--md-accent)] cursor-col-resize transition-colors"
+                onDoubleClick={() => {
+                  updateSetting('editorPercent', 50);
+                  showToast('已恢复 50 / 50 均分');
+                }}
+                title="拖拽调整比例，双击恢复 50/50 均分"
+                className={`split-handle ${splitDragging ? 'dragging' : ''}`}
               />
             )}
 
@@ -1160,8 +1216,11 @@ export const App: React.FC = () => {
                   dark={dark}
                   adaptiveWidth={settings.widthMode === 'full' || settings.widthMode === 'adaptive' || mode === 'split'}
                   localSearchQuery={searchOpen && searchScope === 'local' ? searchQuery : ''}
+                  workspaceFolder={workspaceFolder}
+                  recentFiles={flatFiles}
                   onHeadingsChange={setHeadings}
                   onActiveHeadingChange={setActiveHeadingId}
+                  onProgressChange={setReadProgress}
                   onScrollLine={(line) => {
                     if (mode === 'split' && settings.sync) {
                       editorRef.current?.scrollToSourceLine(line);
@@ -1170,8 +1229,10 @@ export const App: React.FC = () => {
                   onLinkClick={handleLinkClick}
                   onToggleTask={handleToggleTask}
                   onOpenLightbox={setLightbox}
+                  onNewDoc={() => setPromptModal({ kind: 'new-doc', targetDir: workspaceRef.current, value: '' })}
                   onChooseFolder={handleChooseFolder}
                   onOpenFile={handleOpenFile}
+                  onOpenDoc={openFileByPath}
                 />
               </div>
             )}
@@ -1202,6 +1263,8 @@ export const App: React.FC = () => {
       <StatusBar
         tab={activeTab}
         workspaceFolder={workspaceFolder}
+        activeHeadingText={activeHeadingText}
+        readProgress={readProgress}
         onReload={reloadActiveTab}
         onSaveAs={() => activeTab && saveAsOrMoveTab(activeTab.id, false)}
       />

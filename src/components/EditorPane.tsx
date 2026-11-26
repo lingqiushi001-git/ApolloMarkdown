@@ -385,7 +385,7 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(
     return (
       <section className="pane-contain flex flex-col h-full min-w-0 bg-[var(--md-bg)]">
         {/* Slim contextual formatting bar (only shown when editing) */}
-        <div className="h-[34px] shrink-0 px-3 flex items-center justify-between border-b border-[var(--md-line)] bg-[color-mix(in_srgb,var(--md-side)_60%,var(--md-bg))]">
+        <div className="h-[36px] shrink-0 px-3.5 flex items-center justify-between border-b border-[var(--md-line)] bg-[var(--md-bg)] select-none">
           <div className="flex items-center gap-0.5">
             {toolbarItems.map(({ label, icon: Icon, run }) => (
               <button
@@ -396,9 +396,9 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(
                   viewRef.current?.focus();
                 }}
                 title={label}
-                className="inline-flex items-center justify-center w-7 h-6 rounded text-[var(--md-muted)] hover:text-[var(--md-ink)] hover:bg-[color-mix(in_srgb,var(--md-ink)_8%,transparent)] cursor-pointer transition-colors"
+                className="inline-flex items-center justify-center w-[26px] h-[25px] rounded-[5px] text-[var(--md-muted)] hover:text-[var(--md-ink)] hover:bg-[var(--md-hover)] cursor-pointer transition-colors"
               >
-                <Icon className="w-3.5 h-3.5" />
+                <Icon className="w-[13.5px] h-[13.5px]" />
               </button>
             ))}
           </div>
@@ -407,16 +407,15 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(
               type="button"
               onClick={onToggleLineNumbers}
               title={showLineNumbers ? '隐藏行号' : '显示行号'}
-              className={`inline-flex items-center gap-1 px-1.5 h-6 rounded text-[11px] cursor-pointer transition-colors ${
+              className={`inline-flex items-center gap-1 px-1.5 h-[25px] rounded-[5px] text-[11.5px] cursor-pointer transition-colors ${
                 showLineNumbers
                   ? 'bg-[var(--md-tint)] text-[var(--md-accent)] font-medium'
-                  : 'text-[var(--md-muted)] hover:text-[var(--md-ink)]'
+                  : 'text-[var(--md-muted)] hover:text-[var(--md-ink)] hover:bg-[var(--md-hover)]'
               }`}
             >
               <Hash className="w-3 h-3" />
               <span>行号</span>
             </button>
-            <span className="text-[10.5px] font-medium tracking-wider text-[var(--md-muted)] uppercase">Markdown</span>
           </div>
         </div>
 

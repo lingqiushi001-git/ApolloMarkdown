@@ -124,7 +124,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     window.addEventListener('pointerup', onUp);
   };
 
-  const renderNodes = (nodes: TreeNode[], depth = 0) =>
+  const renderNodes = (nodes: TreeNode[]) =>
     nodes.map((node) => {
       if (node.kind === 'folder') {
         const isCollapsed = !filterText.trim() && collapsedDirs.has(node.path);
@@ -134,19 +134,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
               type="button"
               onClick={() => toggleDir(node.path)}
               onContextMenu={(e) => onFolderContextMenu(e, node.path)}
-              style={{ paddingLeft: `${8 + depth * 14}px` }}
-              className="w-full flex items-center gap-1.5 py-1.5 pr-2 rounded-md text-[12.5px] text-[var(--md-muted)] hover:text-[var(--md-ink)] hover:bg-[color-mix(in_srgb,var(--md-ink)_5%,transparent)] cursor-pointer transition-colors text-left"
+              className="w-full flex items-center gap-1.5 py-1.5 px-2 rounded-[7px] text-[12.5px] font-medium text-[var(--md-secondary)] hover:text-[var(--md-ink)] hover:bg-[var(--md-hover)] cursor-pointer transition-colors text-left"
             >
               {isCollapsed ? (
-                <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-70" />
+                <ChevronRight className="w-3 h-3 shrink-0 opacity-70" />
               ) : (
-                <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-70" />
+                <ChevronDown className="w-3 h-3 shrink-0 opacity-70" />
               )}
-              <Folder className="w-3.5 h-3.5 shrink-0 opacity-75" />
-              <span className="truncate font-medium">{node.name}</span>
+              <Folder className="w-3.5 h-3.5 shrink-0 opacity-72" />
+              <span className="truncate">{node.name}</span>
             </button>
             {!isCollapsed && node.children && node.children.length > 0 && (
-              <div>{renderNodes(node.children, depth + 1)}</div>
+              <div className="tree-children space-y-0.5">{renderNodes(node.children)}</div>
             )}
           </div>
         );
@@ -161,14 +160,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
           onClick={() => onOpenDoc(node.path)}
           onContextMenu={(e) => onDocContextMenu(e, node.path)}
           title={node.relPath}
-          style={{ paddingLeft: `${12 + depth * 14}px` }}
-          className={`w-full flex items-center gap-2 py-1.5 pr-2.5 rounded-md text-[13px] cursor-pointer transition-colors text-left ${
+          className={`w-full flex items-center gap-1.5 py-1.5 px-2 rounded-[7px] text-[12.5px] cursor-pointer transition-colors text-left ${
             active
-              ? 'bg-[var(--md-tint)] text-[var(--md-accent)] font-medium'
-              : 'text-[var(--md-ink)] hover:bg-[color-mix(in_srgb,var(--md-ink)_5%,transparent)]'
+              ? 'bg-[var(--md-tint)] text-[var(--md-accent)] font-semibold'
+              : 'text-[var(--md-ink)] hover:bg-[var(--md-hover)]'
           }`}
         >
-          <FileText className="w-3.5 h-3.5 shrink-0 opacity-70" />
+          <FileText className={`w-3.5 h-3.5 shrink-0 ${active ? 'opacity-100' : 'opacity-68'}`} />
           <span className="truncate">{displayName}</span>
         </button>
       );
@@ -177,20 +175,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
   return (
     <aside
       style={{ width: `${width}px` }}
+      aria-label="工作区文件树"
       className="pane-contain relative flex flex-col shrink-0 h-full border-r border-[var(--md-line)] bg-[var(--md-side)] select-none"
     >
       {/* Workspace Switcher Header */}
       <div className="relative px-2.5 pt-2.5 pb-2" ref={switcherRef}>
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1.5">
           <button
             type="button"
             onClick={() => setSwitcherOpen((v) => !v)}
-            className="flex-1 min-w-0 flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg border border-[var(--md-line)] bg-[var(--md-bg)] hover:border-[var(--md-accent)] transition-colors cursor-pointer text-left"
+            className="flex-1 min-w-0 h-8 flex items-center justify-between gap-1.5 px-2.5 rounded-[8px] border border-[var(--md-line)] bg-[var(--md-elevated)] hover:border-[var(--md-line-strong)] transition-colors cursor-pointer text-left"
             title={workspaceFolder || '点击切换工作区文件夹'}
           >
             <span className="flex items-center gap-2 min-w-0">
-              <FolderOpen className="w-4 h-4 shrink-0 text-[var(--md-accent)]" />
-              <span className="truncate text-[13px] font-semibold text-[var(--md-ink)]">{currentLabel}</span>
+              <FolderOpen className="w-[15px] h-[15px] shrink-0 text-[var(--md-accent)]" />
+              <span className="truncate text-[12.5px] font-semibold text-[var(--md-ink)]">{currentLabel}</span>
             </span>
             <ChevronDown className="w-3.5 h-3.5 shrink-0 text-[var(--md-muted)]" />
           </button>
@@ -199,7 +198,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             type="button"
             onClick={onNewDoc}
             title="在当前工作区新建文档 (⌘N)"
-            className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-transparent hover:border-[var(--md-line)] hover:bg-[var(--md-bg)] text-[var(--md-muted)] hover:text-[var(--md-ink)] cursor-pointer transition-colors shrink-0"
+            className="inline-flex items-center justify-center w-8 h-8 rounded-[8px] border border-transparent hover:border-[var(--md-line)] hover:bg-[var(--md-elevated)] text-[var(--md-muted)] hover:text-[var(--md-ink)] cursor-pointer transition-colors shrink-0"
           >
             <FilePlus2 className="w-4 h-4" />
           </button>
@@ -207,7 +206,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         {/* Workspace Switcher Popover */}
         {switcherOpen && (
-          <div className="animate-pop absolute left-2.5 right-2.5 top-[46px] z-40 rounded-xl border border-[var(--md-line)] bg-[var(--md-elevated)] shadow-xl p-1.5 text-[12.5px]">
+          <div
+            style={{ boxShadow: 'var(--md-shadow)' }}
+            className="animate-pop absolute left-2.5 right-2.5 top-[46px] z-40 rounded-xl bg-[var(--md-elevated)] p-1.5 text-[12.5px]"
+          >
             <button
               type="button"
               onClick={() => {
@@ -226,7 +228,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 setSwitcherOpen(false);
                 onOpenFile();
               }}
-              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[color-mix(in_srgb,var(--md-ink)_6%,transparent)] text-[var(--md-ink)] cursor-pointer transition-colors"
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--md-hover)] text-[var(--md-ink)] cursor-pointer transition-colors"
             >
               <FileText className="w-3.5 h-3.5 text-[var(--md-muted)]" />
               <span>仅打开单个文档…</span>
@@ -239,7 +241,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   onTogglePin(workspaceFolder);
                   setSwitcherOpen(false);
                 }}
-                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[color-mix(in_srgb,var(--md-ink)_6%,transparent)] text-[var(--md-ink)] cursor-pointer transition-colors"
+                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[var(--md-hover)] text-[var(--md-ink)] cursor-pointer transition-colors"
               >
                 {isPinned ? (
                   <>
@@ -274,7 +276,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg cursor-pointer transition-colors text-left ${
                       p === workspaceFolder
                         ? 'bg-[var(--md-tint)] text-[var(--md-accent)] font-medium'
-                        : 'text-[var(--md-ink)] hover:bg-[color-mix(in_srgb,var(--md-ink)_6%,transparent)]'
+                        : 'text-[var(--md-ink)] hover:bg-[var(--md-hover)]'
                     }`}
                   >
                     <span className="truncate">{folderLabels[p] || baseName(p)}</span>
@@ -302,7 +304,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg cursor-pointer transition-colors text-left ${
                       p === workspaceFolder
                         ? 'bg-[var(--md-tint)] text-[var(--md-accent)] font-medium'
-                        : 'text-[var(--md-ink)] hover:bg-[color-mix(in_srgb,var(--md-ink)_6%,transparent)]'
+                        : 'text-[var(--md-ink)] hover:bg-[var(--md-hover)]'
                     }`}
                   >
                     <span className="truncate">{folderLabels[p] || baseName(p)}</span>
@@ -314,32 +316,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
       </div>
 
-      {/* Filter & Quick Open */}
+      {/* Filter Input */}
       {workspaceFolder && (
-        <div className="px-2.5 pb-2 flex items-center gap-1.5">
-          <div className="relative flex-1">
-            <Search className="w-3.5 h-3.5 text-[var(--md-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+        <div className="px-2.5 pb-2">
+          <div className="relative">
+            <Search className="w-[13px] h-[13px] text-[var(--md-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={filterText}
               onChange={(e) => setFilterText(e.target.value)}
-              placeholder="筛选文件…"
-              className="w-full h-[28px] pl-7 pr-2 rounded-md border border-[var(--md-line)] bg-[var(--md-bg)] text-[12px] text-[var(--md-ink)] placeholder:text-[var(--md-muted)] focus:outline-none focus:border-[var(--md-accent)]"
+              placeholder="筛选文档…"
+              aria-label="筛选工作区文档"
+              className="w-full h-[28px] pl-7 pr-2 rounded-[7px] border border-[var(--md-line)] bg-[var(--md-bg)] text-[12px] text-[var(--md-ink)] placeholder:text-[var(--md-muted)] focus:outline-none focus:border-[var(--md-accent)]"
             />
           </div>
-          <button
-            type="button"
-            onClick={onOpenQuickOpen}
-            title="快速跳转 (⌘P)"
-            className="h-[28px] px-2 rounded-md border border-[var(--md-line)] bg-[var(--md-bg)] text-[11px] text-[var(--md-muted)] hover:text-[var(--md-ink)] cursor-pointer shrink-0"
-          >
-            ⌘P
-          </button>
         </div>
       )}
 
-      {/* Recursive Workspace Tree */}
-      <div className="flex-1 overflow-y-auto px-2 pb-3 space-y-0.5">
+      {/* Recursive Workspace Tree with Vertical Indent Guides */}
+      <nav className="flex-1 overflow-y-auto px-2 pb-3 space-y-0.5 min-h-0" aria-label="文档目录树">
         {!workspaceFolder ? (
           <div className="px-3 py-8 text-center space-y-3">
             <div className="w-10 h-10 mx-auto rounded-xl bg-[var(--md-tint)] text-[var(--md-accent)] flex items-center justify-center">
@@ -358,26 +353,38 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         ) : filteredTree.length === 0 ? (
           <div className="px-3 py-6 text-center text-[12px] text-[var(--md-muted)]">
-            {filterText.trim() ? '没有匹配的文件' : '此工作区暂无 Markdown 文档'}
+            {filterText.trim() ? '未找到匹配文档' : '此工作区暂无 Markdown 文档'}
           </div>
         ) : (
-          renderNodes(filteredTree, 0)
+          renderNodes(filteredTree)
         )}
-      </div>
+      </nav>
 
       {/* Footer summary */}
-      <div className="h-[26px] px-3 flex items-center justify-between border-t border-[var(--md-line)] text-[11px] text-[var(--md-muted)] shrink-0">
-        <span>{workspaceFolder ? `${totalFiles} 篇文档 · 含子目录` : '未选择工作区'}</span>
-        {workspaceFolder && (
-          <button
-            type="button"
-            onClick={() => onTogglePin(workspaceFolder)}
-            title={isPinned ? '取消固定' : '固定工作区'}
-            className={`cursor-pointer transition-colors ${isPinned ? 'text-[var(--md-accent)]' : 'hover:text-[var(--md-ink)]'}`}
-          >
-            <Pin className="w-3 h-3" />
-          </button>
-        )}
+      <div className="h-[32px] px-3 flex items-center justify-between border-t border-[var(--md-line)] text-[11px] text-[var(--md-muted)] shrink-0">
+        <span className="tabular-nums">{workspaceFolder ? `${totalFiles} 篇文档` : '未选择工作区'}</span>
+        <div className="flex items-center gap-1.5">
+          {workspaceFolder && (
+            <button
+              type="button"
+              onClick={onOpenQuickOpen}
+              title="快速跳转文档 (⌘P)"
+              className="font-mono text-[10px] px-1.5 py-0.5 rounded-[4px] border border-[var(--md-line)] bg-[var(--md-elevated)] text-[var(--md-muted)] hover:text-[var(--md-ink)] hover:border-[var(--md-line-strong)] cursor-pointer transition-colors"
+            >
+              ⌘P 快开
+            </button>
+          )}
+          {workspaceFolder && (
+            <button
+              type="button"
+              onClick={() => onTogglePin(workspaceFolder)}
+              title={isPinned ? '取消固定工作区' : '固定工作区'}
+              className={`cursor-pointer transition-colors ${isPinned ? 'text-[var(--md-accent)]' : 'hover:text-[var(--md-ink)]'}`}
+            >
+              <Pin className="w-3 h-3" />
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Resize grip */}

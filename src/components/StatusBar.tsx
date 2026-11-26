@@ -4,24 +4,33 @@ import type { DocTab } from '../types';
 interface StatusBarProps {
   tab: DocTab | null;
   workspaceFolder: string;
+  activeHeadingText: string | null;
+  readProgress: number;
   onReload: () => void;
   onSaveAs: () => void;
 }
 
-export const StatusBar: React.FC<StatusBarProps> = ({ tab, workspaceFolder, onReload, onSaveAs }) => {
+export const StatusBar: React.FC<StatusBarProps> = ({
+  tab,
+  workspaceFolder,
+  activeHeadingText,
+  readProgress,
+  onReload,
+  onSaveAs,
+}) => {
   const charCount = tab ? tab.text.length : 0;
-  const readMins = Math.max(1, Math.round(charCount / 450));
+  const readMins = Math.max(1, Math.round(charCount / 420));
 
   const relPath =
     tab?.path && workspaceFolder && tab.path.startsWith(workspaceFolder)
       ? tab.path.slice(workspaceFolder.length).replace(/^[\\/]/, '')
-      : tab?.path || '';
+      : tab?.path || (tab ? tab.name : '');
 
   return (
-    <footer className="h-[26px] shrink-0 px-3 flex items-center justify-between gap-3 border-t border-[var(--md-line)] bg-[var(--md-side)] text-[11px] text-[var(--md-muted)] select-none">
+    <footer className="editorial-statusbar h-[26px] shrink-0 px-3.5 flex items-center justify-between gap-3 border-t border-[var(--md-line)] bg-[var(--md-side)] text-[11px] text-[var(--md-muted)] select-none">
       <div className="flex items-center gap-2.5 min-w-0">
         {tab?.conflict ? (
-          <span className="flex items-center gap-2 text-[#c93636] font-medium">
+          <span className="flex items-center gap-2 text-[#c93636] font-medium shrink-0">
             <span>外部已修改</span>
             <button type="button" onClick={onReload} className="underline cursor-pointer">
               重新加载
@@ -44,14 +53,30 @@ export const StatusBar: React.FC<StatusBarProps> = ({ tab, workspaceFolder, onRe
           </span>
         )}
 
-        {relPath && <span className="truncate opacity-75">{relPath}</span>}
+        <span className="opacity-35 shrink-0">·</span>
+
+        {!tab ? (
+          <span className="truncate text-[var(--md-muted)]">未打开文档</span>
+        ) : (
+          <>
+            {relPath && <span className="font-mono truncate text-[var(--md-secondary)]">{relPath}</span>}
+            {activeHeadingText && (
+              <>
+                <span className="opacity-35 shrink-0 hidden md:inline">·</span>
+                <span className="truncate text-[var(--md-secondary)] hidden md:inline">{activeHeadingText}</span>
+              </>
+            )}
+          </>
+        )}
       </div>
 
       {tab && (
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex items-center gap-2.5 shrink-0 tabular-nums">
+          <span>阅读 {readProgress}%</span>
+          <span className="opacity-35">·</span>
           <span>{charCount.toLocaleString()} 字符</span>
-          <span>约 {readMins} 分钟阅读</span>
-          <span>UTF-8</span>
+          <span className="hidden sm:inline">约 {readMins} 分钟阅读</span>
+          <span className="font-mono">UTF-8</span>
         </div>
       )}
     </footer>

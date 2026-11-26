@@ -169,8 +169,32 @@ function renderSingleBlockHtml(token: Token, headingId?: string): string {
       },
       code(t) {
         const lang = (t.lang || '').split(/\s+/)[0];
+        if (lang.toLowerCase() === 'mermaid') {
+          return `<pre data-lang="mermaid"><code class="language-mermaid">${escapeHtml(t.text)}</code></pre>`;
+        }
         const cls = lang ? ` class="language-${escapeHtml(lang)}"` : '';
-        return `<pre data-lang="${escapeHtml(lang)}"><code${cls}>${escapeHtml(t.text)}</code></pre>`;
+        const label = escapeHtml((lang || 'TEXT').toUpperCase());
+        return `<div class="code-block"><div class="code-head"><span class="code-lang">${label}</span></div><pre data-lang="${escapeHtml(lang)}"><code${cls}>${escapeHtml(t.text)}</code></pre></div>`;
+      },
+      table(t) {
+        const head = t.header
+          .map((cell) => {
+            const align = cell.align ? ` style="text-align:${cell.align}"` : '';
+            return `<th${align}>${this.parser.parseInline(cell.tokens)}</th>`;
+          })
+          .join('');
+        const body = t.rows
+          .map(
+            (row) =>
+              `<tr>${row
+                .map((cell) => {
+                  const align = cell.align ? ` style="text-align:${cell.align}"` : '';
+                  return `<td${align}>${this.parser.parseInline(cell.tokens)}</td>`;
+                })
+                .join('')}</tr>`
+          )
+          .join('');
+        return `<div class="table-wrap"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
       },
     },
   });
@@ -206,11 +230,16 @@ async function enhanceBlockElement(
     };
   }
 
-  // Enable interactive task checkboxes (only checkbox inputs are allowed)
+  // Enable interactive task checkboxes & mark parent list item
   for (const input of el.querySelectorAll('input')) {
     if (input.type === 'checkbox') {
       input.disabled = false;
       input.classList.add('task-checkbox');
+      const li = input.closest('li');
+      if (li) {
+        li.classList.add('task-item');
+        li.classList.toggle('done', input.checked);
+      }
     } else {
       input.remove();
     }
@@ -218,12 +247,32 @@ async function enhanceBlockElement(
 
   const tasks: Promise<void>[] = [];
 
-  // Code highlighting, language badge & copy button
+  // Code highlighting & integrated header copy button
   const codeEls = [...el.querySelectorAll('pre code')];
   const mermaidEls = codeEls.filter((c) => c.classList.contains('language-mermaid'));
   const regularCodes = codeEls.filter((c) => !c.classList.contains('language-mermaid'));
 
   if (regularCodes.length > 0) {
+    // Attach subtle always-visible copy button into integrated .code-head immediately
+    for (const codeEl of regularCodes) {
+      const codeBlock = codeEl.closest('.code-block');
+      const head = codeBlock?.querySelector('.code-head');
+      if (head && !head.querySelector('.code-copy')) {
+        const btn = document.createElement('button');
+        btn.className = 'code-copy';
+        btn.type = 'button';
+        btn.textContent = '复制代码';
+        btn.onclick = async () => {
+          await navigator.clipboard.writeText(codeEl.textContent || '');
+          btn.textContent = '已复制';
+          setTimeout(() => {
+            btn.textContent = '复制代码';
+          }, 1400);
+        };
+        head.appendChild(btn);
+      }
+    }
+
     tasks.push(
       getHljs().then((hljs) => {
         if (isStale()) return;
@@ -231,30 +280,6 @@ async function enhanceBlockElement(
           const lang = [...codeEl.classList].find((c) => c.startsWith('language-'))?.slice(9) || '';
           if (lang && hljs.getLanguage(lang)) {
             codeEl.innerHTML = hljs.highlight(codeEl.textContent || '', { language: lang }).value;
-          }
-          const pre = codeEl.parentElement;
-          if (pre && !pre.querySelector('.code-actions')) {
-            const bar = document.createElement('div');
-            bar.className = 'code-actions';
-            if (lang) {
-              const badge = document.createElement('span');
-              badge.className = 'code-lang';
-              badge.textContent = lang;
-              bar.appendChild(badge);
-            }
-            const btn = document.createElement('button');
-            btn.className = 'copy-code';
-            btn.type = 'button';
-            btn.textContent = '复制';
-            btn.onclick = async () => {
-              await navigator.clipboard.writeText(codeEl.textContent || '');
-              btn.textContent = '已复制';
-              setTimeout(() => {
-                btn.textContent = '复制';
-              }, 1400);
-            };
-            bar.appendChild(btn);
-            pre.appendChild(bar);
           }
         }
       })
@@ -383,7 +408,6 @@ export async function renderMarkdownIncremental(
 
   await Promise.allSettled(enhanceQueue);
 
-  // Re-index all task checkboxes across the document so clicking toggles the exact Markdown line
   if (!isStale()) {
     let taskIdx = 0;
     for (const cb of container.querySelectorAll<HTMLInputElement>('input.task-checkbox')) {
@@ -405,7 +429,7 @@ export function applySearchHighlights(container: HTMLElement, query: string): vo
   const lowerQ = q.toLocaleLowerCase();
   const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
-      return node.parentElement?.closest('.katex,.mermaid,button,.code-actions')
+      return node.parentElement?.closest('.katex,.mermaid,button,.code-head')
         ? NodeFilter.FILTER_REJECT
         : NodeFilter.FILTER_ACCEPT;
     },

@@ -1,6 +1,6 @@
-import React, { useEffect, useImperativeHandle, useRef, forwardRef } from 'react';
-import { FileText, FolderOpen } from 'lucide-react';
-import type { DocTab, HeadingItem } from '../types';
+import React, { useEffect, useImperativeHandle, useRef, useState, forwardRef } from 'react';
+import { FilePlus2, FileText, FolderOpen } from 'lucide-react';
+import type { DocTab, FlatFileEntry, HeadingItem } from '../types';
 import { applySearchHighlights, renderMarkdownIncremental } from '../lib/markdown';
 import type { LightboxPayload } from './LightboxModal';
 
@@ -14,14 +14,30 @@ interface ReaderPaneProps {
   dark: boolean;
   adaptiveWidth: boolean;
   localSearchQuery: string;
+  workspaceFolder: string;
+  recentFiles: FlatFileEntry[];
   onHeadingsChange: (headings: HeadingItem[]) => void;
   onActiveHeadingChange: (id: string | null) => void;
+  onProgressChange: (percent: number) => void;
   onScrollLine?: (line: number) => void;
   onLinkClick: (href: string) => void;
   onToggleTask: (taskIndex: number) => void;
   onOpenLightbox: (payload: LightboxPayload) => void;
+  onNewDoc: () => void;
   onChooseFolder: () => void;
   onOpenFile: () => void;
+  onOpenDoc: (filePath: string) => void;
+}
+
+function folderHint(tab: DocTab, workspaceFolder: string): string {
+  if (tab.folder && workspaceFolder && tab.folder.startsWith(workspaceFolder)) {
+    const rel = tab.folder.slice(workspaceFolder.length).replace(/^[\\/]/, '');
+    return rel || '根目录';
+  }
+  if (tab.folder) {
+    return tab.folder.split(/[\\/]/).filter(Boolean).at(-1) || '本地文档';
+  }
+  return '本地草稿';
 }
 
 export const ReaderPane = forwardRef<ReaderHandle, ReaderPaneProps>(
@@ -31,14 +47,19 @@ export const ReaderPane = forwardRef<ReaderHandle, ReaderPaneProps>(
       dark,
       adaptiveWidth,
       localSearchQuery,
+      workspaceFolder,
+      recentFiles,
       onHeadingsChange,
       onActiveHeadingChange,
+      onProgressChange,
       onScrollLine,
       onLinkClick,
       onToggleTask,
       onOpenLightbox,
+      onNewDoc,
       onChooseFolder,
       onOpenFile,
+      onOpenDoc,
     },
     ref
   ) => {
@@ -46,6 +67,15 @@ export const ReaderPane = forwardRef<ReaderHandle, ReaderPaneProps>(
     const proseRef = useRef<HTMLElement>(null);
     const suppressScrollRef = useRef(false);
     const timerRef = useRef<number | null>(null);
+    const [progress, setProgress] = useState(0);
+
+    // Reset progress when switching tabs
+    useEffect(() => {
+      setProgress(0);
+      onProgressChange(0);
+      if (scrollRef.current) scrollRef.current.scrollTop = 0;
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [tab?.id]);
 
     // Incremental block-diff render with adaptive debounce
     useEffect(() => {
@@ -64,6 +94,9 @@ export const ReaderPane = forwardRef<ReaderHandle, ReaderPaneProps>(
         );
         if (cancelled || !proseRef.current) return;
         onHeadingsChange(headings);
+        if (headings.length > 0 && (scrollRef.current?.scrollTop || 0) < 24) {
+          onActiveHeadingChange(headings[0].id);
+        }
         if (localSearchQuery) {
           applySearchHighlights(proseRef.current, localSearchQuery);
         }
@@ -82,7 +115,7 @@ export const ReaderPane = forwardRef<ReaderHandle, ReaderPaneProps>(
       applySearchHighlights(proseRef.current, localSearchQuery);
     }, [localSearchQuery, tab?.id]);
 
-    // ScrollSpy + scroll-sync reporting
+    // ScrollSpy + 2px Reading Progress Bar + scroll-sync reporting
     useEffect(() => {
       const container = scrollRef.current;
       if (!container) return;
@@ -93,14 +126,20 @@ export const ReaderPane = forwardRef<ReaderHandle, ReaderPaneProps>(
         rafId = requestAnimationFrame(() => {
           rafId = 0;
           if (!proseRef.current || !container) return;
+
+          const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+          const pct = maxScroll > 0 ? Math.min(100, Math.round((container.scrollTop / maxScroll) * 100)) : 0;
+          setProgress(pct);
+          onProgressChange(pct);
+
           const containerTop = container.getBoundingClientRect().top;
 
           // Active heading detection
           const headingEls = proseRef.current.querySelectorAll('h1[id], h2[id], h3[id], h4[id], h5[id], h6[id]');
-          let activeId: string | null = null;
+          let activeId: string | null = headingEls[0]?.id || null;
           for (const el of headingEls) {
             const top = el.getBoundingClientRect().top - containerTop;
-            if (top <= 72) activeId = el.id;
+            if (top <= 84) activeId = el.id;
             else break;
           }
           onActiveHeadingChange(activeId);
@@ -112,8 +151,8 @@ export const ReaderPane = forwardRef<ReaderHandle, ReaderPaneProps>(
               if (rect.bottom >= containerTop + 8) {
                 const startLine = Number(b.dataset.line) || 1;
                 const endLine = Number(b.dataset.endLine) || startLine;
-                const progress = Math.max(0, Math.min(1, (containerTop - rect.top) / Math.max(1, rect.height)));
-                onScrollLine(startLine + progress * Math.max(1, endLine - startLine + 1));
+                const frac = Math.max(0, Math.min(1, (containerTop - rect.top) / Math.max(1, rect.height)));
+                onScrollLine(startLine + frac * Math.max(1, endLine - startLine + 1));
                 break;
               }
             }
@@ -126,7 +165,7 @@ export const ReaderPane = forwardRef<ReaderHandle, ReaderPaneProps>(
         container.removeEventListener('scroll', onScroll);
         if (rafId) cancelAnimationFrame(rafId);
       };
-    }, [onActiveHeadingChange, onScrollLine]);
+    }, [onActiveHeadingChange, onProgressChange, onScrollLine]);
 
     useImperativeHandle(ref, () => ({
       scrollToLine(targetLine: number) {
@@ -172,21 +211,18 @@ export const ReaderPane = forwardRef<ReaderHandle, ReaderPaneProps>(
     const handleClick = (e: React.MouseEvent) => {
       const target = e.target as HTMLElement;
 
-      // Interactive task list checkbox
       const cb = target.closest<HTMLInputElement>('input.task-checkbox');
       if (cb && cb.dataset.taskIndex !== undefined) {
         onToggleTask(Number(cb.dataset.taskIndex));
         return;
       }
 
-      // Clickable image -> Lightbox
       const img = target.closest<HTMLImageElement>('img:not(.broken-image)');
       if (img && !target.closest('a')) {
         onOpenLightbox({ kind: 'image', src: img.src, alt: img.alt });
         return;
       }
 
-      // Clickable Mermaid diagram -> Lightbox
       const fig = target.closest<HTMLElement>('figure.mermaid');
       if (fig) {
         const svg = fig.querySelector('svg');
@@ -210,45 +246,112 @@ export const ReaderPane = forwardRef<ReaderHandle, ReaderPaneProps>(
     };
 
     if (!tab) {
+      const quickList = recentFiles.slice(0, 5);
       return (
-        <section className="pane-contain flex-1 flex flex-col items-center justify-center h-full bg-[var(--md-bg)] px-6 text-center select-none">
-          <div className="max-w-sm space-y-5">
-            <div className="space-y-2">
-              <h1 className="text-xl font-semibold tracking-tight text-[var(--md-ink)]">ApolloMarkdown</h1>
-              <p className="text-[13.5px] text-[var(--md-muted)] leading-relaxed">
-                本地优先的静谧阅读与写作空间。打开一个工作区文件夹或直接拖入 Markdown 文档开始。
+        <section className="pane-contain flex-1 flex items-center justify-center h-full bg-[var(--md-bg)] px-9 py-9 select-none overflow-y-auto">
+          <div className="w-full max-w-[520px] flex flex-col gap-6">
+            <div className="space-y-1.5">
+              <h1 className="text-[24px] font-semibold tracking-[-0.025em] text-[var(--md-ink)]">ApolloMarkdown</h1>
+              <p className="text-[13.5px] text-[var(--md-muted)] leading-[1.65]">
+                本地优先的静谧阅读与写作书房。选择左侧工作区文档，或从下方快速开启一篇笔记。
               </p>
             </div>
-            <div className="flex items-center justify-center gap-2.5">
+
+            <div className="grid grid-cols-3 gap-2.5">
+              <button
+                type="button"
+                onClick={onNewDoc}
+                style={{ borderColor: 'color-mix(in srgb, var(--md-accent) 32%, transparent)' }}
+                className="p-3.5 rounded-[11px] border bg-[var(--md-tint)] text-left flex flex-col gap-1 cursor-pointer transition-all hover:border-[var(--md-accent)] hover:-translate-y-[1px]"
+              >
+                <span className="text-[13px] font-semibold text-[var(--md-ink)] flex items-center gap-1.5">
+                  <FilePlus2 className="w-3.5 h-3.5 text-[var(--md-accent)] shrink-0" />
+                  <span>新建文档</span>
+                </span>
+                <span className="text-[11.5px] text-[var(--md-muted)]">立即写作 · ⌘N</span>
+              </button>
+
               <button
                 type="button"
                 onClick={onChooseFolder}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[var(--md-accent)] text-white text-[13px] font-medium cursor-pointer hover:opacity-90 transition-opacity"
+                className="p-3.5 rounded-[11px] border border-[var(--md-line)] bg-[var(--md-elevated)] text-left flex flex-col gap-1 cursor-pointer transition-all hover:border-[var(--md-accent)] hover:-translate-y-[1px]"
               >
-                <FolderOpen className="w-4 h-4" />
-                <span>打开工作区</span>
+                <span className="text-[13px] font-semibold text-[var(--md-ink)] flex items-center gap-1.5">
+                  <FolderOpen className="w-3.5 h-3.5 text-[var(--md-accent)] shrink-0" />
+                  <span>打开工作区</span>
+                </span>
+                <span className="text-[11.5px] text-[var(--md-muted)]">切换目录 · ⌘⇧O</span>
               </button>
+
               <button
                 type="button"
                 onClick={onOpenFile}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-[var(--md-line)] bg-[var(--md-side)] text-[var(--md-ink)] text-[13px] font-medium cursor-pointer hover:border-[var(--md-accent)] transition-colors"
+                className="p-3.5 rounded-[11px] border border-[var(--md-line)] bg-[var(--md-elevated)] text-left flex flex-col gap-1 cursor-pointer transition-all hover:border-[var(--md-accent)] hover:-translate-y-[1px]"
               >
-                <FileText className="w-4 h-4 text-[var(--md-muted)]" />
-                <span>打开文档</span>
+                <span className="text-[13px] font-semibold text-[var(--md-ink)] flex items-center gap-1.5">
+                  <FileText className="w-3.5 h-3.5 text-[var(--md-muted)] shrink-0" />
+                  <span>打开文档</span>
+                </span>
+                <span className="text-[11.5px] text-[var(--md-muted)]">单篇阅读 · ⌘O</span>
               </button>
             </div>
+
+            {quickList.length > 0 && (
+              <div className="border-t border-[var(--md-line)] pt-4 flex flex-col gap-1">
+                <div className="text-[11px] font-semibold text-[var(--md-muted)] tracking-[0.03em] mb-1">
+                  工作区文档
+                </div>
+                {quickList.map((f) => {
+                  const dir = f.relPath.includes('/') ? f.relPath.slice(0, f.relPath.lastIndexOf('/')) : '根目录';
+                  return (
+                    <button
+                      key={f.path}
+                      type="button"
+                      onClick={() => onOpenDoc(f.path)}
+                      className="-mx-2.5 px-2.5 py-[7px] rounded-[8px] flex items-center justify-between gap-4 text-[12.5px] text-[var(--md-ink)] hover:bg-[var(--md-hover)] cursor-pointer transition-colors text-left"
+                    >
+                      <span className="truncate">{f.name}</span>
+                      <span className="font-mono text-[11px] text-[var(--md-muted)] shrink-0">{dir}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </section>
       );
     }
 
+    const eyebrowFolder = folderHint(tab, workspaceFolder);
+
     return (
-      <section ref={scrollRef} className="pane-contain flex-1 h-full min-w-0 overflow-y-auto bg-[var(--md-bg)]">
-        <article
-          ref={proseRef}
-          onClick={handleClick}
-          className={`prose ${adaptiveWidth ? 'adaptive-width' : ''}`}
-        />
+      <section className="pane-contain relative flex-1 flex flex-col h-full min-w-0 bg-[var(--md-bg)]">
+        {/* 2px Real-Time Reading Progress Hairline */}
+        <div className="absolute top-0 left-0 right-0 h-[2px] bg-transparent z-[6] pointer-events-none">
+          <div
+            className="h-full bg-[var(--md-accent)] opacity-80 transition-[width] duration-90 ease-linear"
+            style={{ width: `${progress}%` }}
+          />
+        </div>
+
+        <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto scroll-smooth">
+          <div
+            className={`prose ${adaptiveWidth ? 'adaptive-width' : ''}`}
+            style={{ paddingBottom: 0, paddingTop: adaptiveWidth ? '24px' : '32px' }}
+          >
+            <div className="text-[11.5px] font-mono text-[var(--md-muted)] mb-2.5 flex items-center gap-2.5 select-none">
+              <span>{eyebrowFolder}</span>
+              <span className="opacity-45">·</span>
+              <span className="tabular-nums">{tab.text.length.toLocaleString()} 字</span>
+            </div>
+          </div>
+          <article
+            ref={proseRef}
+            onClick={handleClick}
+            className={`prose ${adaptiveWidth ? 'adaptive-width' : ''}`}
+            style={{ paddingTop: 0 }}
+          />
+        </div>
       </section>
     );
   }
