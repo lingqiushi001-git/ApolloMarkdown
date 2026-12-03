@@ -44,4 +44,9 @@ npm install
 npm run dev        # 启动前端开发服务器
 npm run build:web  # TypeScript 类型检查 + Vite 生产构建
 npm run build      # 打包 macOS Apple Silicon (.app)
+npm run dist:win   # 打包 Windows x64 安装包（NSIS + Portable .exe）
 ```
+
+### Windows 自动构建与发布（GitHub Actions）
+
+- 仓库内置 [.github/workflows/release-win.yml](.github/workflows/release-win.yml)：推送 `v*` 标签或手动触发（`workflow_dispatch` 可填 `tag`）时，会在 `windows-latest` 环境自动编译并产出 `x64` 的 NSIS 安装包与 Portable 便携版 `.exe`，随后自动上传至对应 GitHub Release。

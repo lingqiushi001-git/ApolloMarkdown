@@ -184,3 +184,46 @@ for (filename, px) in specs {
 }
 
 print("Generated iconset at \(iconsetDir)")
+
+func writeWindowsICO(sizes: [Int], to path: String) throws {
+    var images: [(size: Int, data: Data)] = []
+    for sz in sizes {
+        images.append((sz, renderIconData(size: sz)))
+    }
+
+    var ico = Data()
+    func appendLE<T: FixedWidthInteger>(_ value: T) {
+        var le = value.littleEndian
+        withUnsafeBytes(of: &le) { ico.append(contentsOf: $0) }
+    }
+
+    // ICONDIR header (6 bytes)
+    appendLE(UInt16(0)) // reserved
+    appendLE(UInt16(1)) // type = 1 (ICO)
+    appendLE(UInt16(images.count))
+
+    // ICONDIRENTRY table (16 bytes each)
+    var offset = UInt32(6 + images.count * 16)
+    for img in images {
+        let dim = img.size >= 256 ? UInt8(0) : UInt8(img.size)
+        ico.append(dim) // width
+        ico.append(dim) // height
+        ico.append(UInt8(0)) // colorCount
+        ico.append(UInt8(0)) // reserved
+        appendLE(UInt16(1)) // planes
+        appendLE(UInt16(32)) // bitCount
+        appendLE(UInt32(img.data.count)) // bytesInRes
+        appendLE(offset) // imageOffset
+        offset += UInt32(img.data.count)
+    }
+
+    for img in images {
+        ico.append(img.data)
+    }
+
+    try ico.write(to: URL(fileURLWithPath: path))
+}
+
+let icoPath = "\(projectDir)/build/icon.ico"
+try writeWindowsICO(sizes: [16, 24, 32, 48, 64, 128, 256], to: icoPath)
+print("Generated Windows ICO at \(icoPath)")

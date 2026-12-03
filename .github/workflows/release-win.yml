@@ -1,0 +1,77 @@
+name: Build Windows Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Optional existing release tag to attach Windows binaries (e.g. v2.2.0)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build web assets and Windows installers
+        run: |
+          npm run build:web
+          npx electron-builder --win --publish never
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ApolloMarkdown-windows-x64
+          path: release/*.exe
+
+      - name: Upload Windows binaries to GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_REF_TYPE: ${{ github.ref_type }}
+          EVENT_REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          $targetTag = ""
+          if ($env:EVENT_REF_TYPE -eq "tag" -and $env:EVENT_REF_NAME) {
+            $targetTag = $env:EVENT_REF_NAME
+          } elseif ($env:INPUT_TAG) {
+            $targetTag = $env:INPUT_TAG.Trim()
+          }
+
+          if (-not $targetTag) {
+            Write-Host "No target release tag specified; skipping GitHub Release upload."
+            exit 0
+          }
+
+          $files = Get-ChildItem -Path "release\*.exe"
+          if (-not $files) {
+            throw "No .exe artifacts found under release\"
+          }
+
+          gh release view $targetTag *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $targetTag --title $targetTag --generate-notes
+            if ($LASTEXITCODE -ne 0) { throw "Failed to create release $targetTag" }
+          }
+
+          gh release upload $targetTag @($files.FullName) --clobber
+          if ($LASTEXITCODE -ne 0) { throw "Failed to upload Windows binaries to $targetTag" }
