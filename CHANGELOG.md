@@ -2,6 +2,29 @@
 
 All notable changes to **ApolloMarkdown** will be documented in this file.
 
+## [2.2.1] - 2026-12-03
+
+### 本文目录优化、Windows 支持与核心缺陷修复
+
+#### 本文目录（Outline）体验升级
+- 修复长文档目录在 Flex 布局下条目被压缩裁切下半截文字的问题，恢复超长目录正常纵向滚动。
+- 调整行高（`leading-[1.5]`）与字号阶梯，大章之间自动增加呼吸间距，并加入 H3/H4 左侧层级引导发丝线与克制的 `focus-visible` 焦点环。
+- 新增大章折叠 / 展开与顶栏一键「折叠 / 展开全部章节」按钮；已折叠章节内包含当前阅读位置时保留柔和提示，`activeId` 变化时自动展开对应祖先并平滑滚动跟随。
+
+#### Windows 构建与跨平台适配
+- 新增多分辨率 `build/icon.ico`（16px–256px）及 `electron-builder` Windows（`x64` NSIS 安装版 + Portable 便携版）配置。
+- 新增 GitHub Actions 自动构建发布工作流（`.github/workflows/release-win.yml`）。
+- 补充 Windows 阅读/代码字体回退栈，以及 Word 导出 `Consolas` / `Microsoft YaHei` 跨平台字体适配。
+
+#### 渲染管线、状态管理与安全性修复
+- 修复表格对齐（`ta-left` / `ta-center` / `ta-right`）此前被净化规则剥离导致无效的问题。
+- 升级 `Marked` 模块级单例、Keyed Diff 块复用，以及异步增强 `isStale` 跳过后清除 `blockKey` 强制重建。
+- 修复重开已打开文件时未校验磁盘变更的问题；`checkExternalChanges` 改为并发检测并加入调用序号防竞态。
+- 图片剪贴板/拖拽与选图 IPC 改传二进制 `Uint8Array`，消除大图序列化性能损耗。
+- 将设置持久化与关标签副作用移出 `setState` updater；新增全局 `ErrorBoundary`、节流后台写错误提示、`QuickOpenModal` 长路径评分修正及 `LightboxModal` 二次 SVG 净化与 `Ctrl/Cmd` 滚轮缩放。
+
+---
+
 ## [2.2.0] - 2026-11-27
 
 ### 静谧出版书房（Editorial Atelier）UI 正式重构
