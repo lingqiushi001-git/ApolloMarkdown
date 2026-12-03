@@ -25,6 +25,8 @@ ApolloMarkdown 是一款基于 **Electron 35 + React 19 + TypeScript + Tailwind 
 
 ## 常用快捷键
 
+> macOS 使用 `⌘ / ⌥`，Windows 使用 `Ctrl / Alt`。
+
 | 快捷键 | 功能 |
 | :--- | :--- |
 | `⌘N` | 新建 Markdown 文档 |

@@ -102,7 +102,6 @@
     ],
     "win": {
       "icon": "build/icon.ico",
-      "artifactName": "${productName}-${version}-win-${arch}-${target}.${ext}",
       "target": [
         {
           "target": "nsis",
@@ -119,11 +118,15 @@
       ]
     },
     "nsis": {
+      "artifactName": "${productName}-${version}-win-${arch}-setup.${ext}",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "ApolloMarkdown"
+    },
+    "portable": {
+      "artifactName": "${productName}-${version}-win-${arch}-portable.${ext}"
     }
   }
 }

@@ -14,7 +14,7 @@ function fuzzyScore(text: string, query: string): number {
   const q = query.toLocaleLowerCase();
   if (!q) return 1;
   const exact = t.indexOf(q);
-  if (exact >= 0) return 100 - exact;
+  if (exact >= 0) return Math.max(10, 1000 - exact);
   let ti = 0;
   let score = 0;
   for (let qi = 0; qi < q.length; qi++) {

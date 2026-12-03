@@ -673,7 +673,11 @@ async function transferDocument({
 }
 
 async function importImage(dir, { bytes, name }) {
-  const buffer = Buffer.from(bytes);
+  const buffer = Buffer.isBuffer(bytes)
+    ? bytes
+    : ArrayBuffer.isView(bytes)
+      ? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+      : Buffer.from(bytes);
   if (buffer.length > 30 * 1024 * 1024) throw problem('SIZE', '单张图片不能超过 30 MB');
   const ext = path.extname(name || 'image.png').toLowerCase();
   if (!['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.avif', '.bmp'].includes(ext)) {

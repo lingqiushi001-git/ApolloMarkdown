@@ -580,7 +580,7 @@ const handlers = {
     if (stat.size > 30 * 1024 * 1024) throw files.problem('SIZE', '单张图片不能超过 30 MB');
     const bytes = await fs.readFile(p);
     if (bytes.length > 30 * 1024 * 1024) throw files.problem('SIZE', '单张图片不能超过 30 MB');
-    return { name: path.basename(p), bytes: Array.from(bytes) };
+    return { name: path.basename(p), bytes: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength) };
   },
 
   async search({ folder, query, recursive = true }) {

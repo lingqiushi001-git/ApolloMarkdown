@@ -196,44 +196,44 @@ export const READING_FONTS: { id: ReadingFont; label: string; sample: string; fa
     id: 'sans',
     label: '系统无衬线',
     sample: '清晰现代',
-    family: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif',
+    family: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Helvetica Neue", sans-serif',
   },
   {
     id: 'serif',
     label: '书卷宋体',
     sample: '沉浸长文',
-    family: '"Songti SC", "STSong", "Noto Serif SC", Georgia, "Times New Roman", serif',
+    family: '"Songti SC", "STSong", "Noto Serif SC", SimSun, NSimSun, Georgia, "Times New Roman", serif',
   },
   {
     id: 'kaiti',
     label: '优雅楷体',
     sample: '温润书香',
-    family: '"Kaiti SC", "STKaiti", "LXGW WenKai", KaiTi, Georgia, serif',
+    family: '"Kaiti SC", "STKaiti", "LXGW WenKai", KaiTi, "Microsoft YaHei", Georgia, serif',
   },
   {
     id: 'hei',
     label: '冬青黑体',
     sample: '利落平衡',
-    family: '"Hiragino Sans GB", "Noto Sans SC", "PingFang SC", sans-serif',
+    family: '"Hiragino Sans GB", "Noto Sans SC", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif',
   },
   {
     id: 'rounded',
     label: '柔和圆体',
     sample: '轻松笔记',
-    family: '"SF Pro Rounded", "Yuanti SC", "PingFang SC", ui-rounded, sans-serif',
+    family: '"SF Pro Rounded", "Yuanti SC", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", ui-rounded, sans-serif',
   },
   {
     id: 'mono',
     label: '等宽排版',
     sample: '技术文档',
-    family: 'ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace',
+    family: 'ui-monospace, "SF Mono", "Cascadia Mono", "JetBrains Mono", Consolas, Menlo, monospace',
   },
 ];
 
 export const CODE_FONTS: { id: CodeFont; label: string; family: string }[] = [
-  { id: 'sf-mono', label: 'SF Mono', family: 'ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace' },
-  { id: 'menlo', label: 'Menlo / Monaco', family: 'Menlo, Monaco, Consolas, monospace' },
-  { id: 'jetbrains', label: 'JetBrains / Fira', family: '"JetBrains Mono", "Fira Code", "SF Mono", Menlo, monospace' },
+  { id: 'sf-mono', label: 'SF Mono', family: 'ui-monospace, "SF Mono", SFMono-Regular, "Cascadia Mono", Consolas, Menlo, monospace' },
+  { id: 'menlo', label: 'Menlo / Monaco', family: 'Menlo, Monaco, Consolas, "Cascadia Mono", monospace' },
+  { id: 'jetbrains', label: 'JetBrains / Fira', family: '"JetBrains Mono", "Fira Code", "Cascadia Mono", "SF Mono", Consolas, Menlo, monospace' },
 ];
 
 export function isDarkSurface(theme: SurfaceTheme): boolean {

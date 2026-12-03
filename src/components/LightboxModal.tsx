@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import DOMPurify from 'dompurify';
 import { RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-react';
 
 export interface LightboxPayload {
@@ -15,6 +16,15 @@ interface LightboxModalProps {
 
 export const LightboxModal: React.FC<LightboxModalProps> = ({ payload, onClose }) => {
   const [scale, setScale] = useState(1);
+
+  const safeSvgHtml = useMemo(() => {
+    if (payload?.kind !== 'svg' || !payload.svgHtml) return '';
+    return DOMPurify.sanitize(payload.svgHtml, {
+      USE_PROFILES: { svg: true, svgFilters: true },
+      ADD_TAGS: ['foreignObject'],
+      ADD_ATTR: ['xmlns'],
+    });
+  }, [payload]);
 
   useEffect(() => {
     setScale(1);
@@ -38,7 +48,8 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({ payload, onClose }
         if (e.target === e.currentTarget) onClose();
       }}
       onWheel={(e) => {
-        if (e.ctrlKey || e.metaKey || Math.abs(e.deltaY) > 0) {
+        if (e.ctrlKey || e.metaKey) {
+          e.preventDefault();
           setScale((s) => Math.max(0.4, Math.min(4, +(s + (e.deltaY < 0 ? 0.12 : -0.12)).toFixed(2))));
         }
       }}
@@ -97,11 +108,11 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({ payload, onClose }
             style={{ transform: `scale(${scale})`, transformOrigin: 'center center' }}
             className="max-w-[90vw] max-h-[82vh] rounded-lg shadow-2xl transition-transform duration-100"
           />
-        ) : payload.kind === 'svg' && payload.svgHtml ? (
+        ) : payload.kind === 'svg' && safeSvgHtml ? (
           <div
             style={{ transform: `scale(${scale})`, transformOrigin: 'center center' }}
             className="p-6 rounded-xl bg-[var(--md-bg)] shadow-2xl max-w-[92vw] transition-transform duration-100"
-            dangerouslySetInnerHTML={{ __html: payload.svgHtml }}
+            dangerouslySetInnerHTML={{ __html: safeSvgHtml }}
           />
         ) : null}
       </div>

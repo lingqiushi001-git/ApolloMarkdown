@@ -35,8 +35,7 @@ export interface ParsedBlock {
 
 export function parseMarkdownBlocks(text: string): { blocks: ParsedBlock[]; headings: HeadingItem[] } {
   const normalized = text.replace(/\r\n/g, '\n');
-  const marked = new Marked({ gfm: true, breaks: false });
-  const tokens = marked.lexer(normalized);
+  const tokens = blockMarked.lexer(normalized);
   const blocks: ParsedBlock[] = [];
   const headings: HeadingItem[] = [];
 
@@ -159,46 +158,51 @@ function transformCalloutHtml(html: string): string {
   return `<div class="callout ${meta.cls}"><div class="callout-title">${meta.label}</div><div class="callout-body">${bodyHtml}</div></div>`;
 }
 
-function renderSingleBlockHtml(token: Token, headingId?: string): string {
-  const marked = new Marked({ gfm: true, breaks: false });
-  marked.use({
-    renderer: {
-      heading(t) {
-        const idAttr = headingId ? ` id="${headingId}"` : '';
-        return `<h${t.depth}${idAttr}>${this.parser.parseInline(t.tokens)}</h${t.depth}>`;
-      },
-      code(t) {
-        const lang = (t.lang || '').split(/\s+/)[0];
-        if (lang.toLowerCase() === 'mermaid') {
-          return `<pre data-lang="mermaid"><code class="language-mermaid">${escapeHtml(t.text)}</code></pre>`;
-        }
-        const cls = lang ? ` class="language-${escapeHtml(lang)}"` : '';
-        const label = escapeHtml((lang || 'TEXT').toUpperCase());
-        return `<div class="code-block"><div class="code-head"><span class="code-lang">${label}</span></div><pre data-lang="${escapeHtml(lang)}"><code${cls}>${escapeHtml(t.text)}</code></pre></div>`;
-      },
-      table(t) {
-        const head = t.header
-          .map((cell) => {
-            const align = cell.align ? ` style="text-align:${cell.align}"` : '';
-            return `<th${align}>${this.parser.parseInline(cell.tokens)}</th>`;
-          })
-          .join('');
-        const body = t.rows
-          .map(
-            (row) =>
-              `<tr>${row
-                .map((cell) => {
-                  const align = cell.align ? ` style="text-align:${cell.align}"` : '';
-                  return `<td${align}>${this.parser.parseInline(cell.tokens)}</td>`;
-                })
-                .join('')}</tr>`
-          )
-          .join('');
-        return `<div class="table-wrap"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
-      },
+let activeHeadingId: string | undefined;
+
+const blockMarked = new Marked({ gfm: true, breaks: false });
+blockMarked.use({
+  renderer: {
+    heading(t) {
+      const idAttr = activeHeadingId ? ` id="${activeHeadingId}"` : '';
+      return `<h${t.depth}${idAttr}>${this.parser.parseInline(t.tokens)}</h${t.depth}>`;
     },
-  });
-  let html = marked.parser([token]);
+    code(t) {
+      const lang = (t.lang || '').split(/\s+/)[0];
+      if (lang.toLowerCase() === 'mermaid') {
+        return `<pre data-lang="mermaid"><code class="language-mermaid">${escapeHtml(t.text)}</code></pre>`;
+      }
+      const cls = lang ? ` class="language-${escapeHtml(lang)}"` : '';
+      const label = escapeHtml((lang || 'TEXT').toUpperCase());
+      return `<div class="code-block"><div class="code-head"><span class="code-lang">${label}</span></div><pre data-lang="${escapeHtml(lang)}"><code${cls}>${escapeHtml(t.text)}</code></pre></div>`;
+    },
+    table(t) {
+      const alignClass = (align: string | null | undefined) =>
+        align === 'left' || align === 'center' || align === 'right' ? ` class="ta-${align}"` : '';
+      const head = t.header
+        .map((cell) => `<th${alignClass(cell.align)}>${this.parser.parseInline(cell.tokens)}</th>`)
+        .join('');
+      const body = t.rows
+        .map(
+          (row) =>
+            `<tr>${row
+              .map((cell) => `<td${alignClass(cell.align)}>${this.parser.parseInline(cell.tokens)}</td>`)
+              .join('')}</tr>`
+        )
+        .join('');
+      return `<div class="table-wrap"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+    },
+  },
+});
+
+function renderSingleBlockHtml(token: Token, headingId?: string): string {
+  let html: string;
+  activeHeadingId = headingId;
+  try {
+    html = blockMarked.parser([token]);
+  } finally {
+    activeHeadingId = undefined;
+  }
   if (token.type === 'blockquote') {
     html = transformCalloutHtml(html);
   }
@@ -245,6 +249,10 @@ async function enhanceBlockElement(
     }
   }
 
+  const markIncomplete = () => {
+    delete el.dataset.blockKey;
+  };
+
   const tasks: Promise<void>[] = [];
 
   // Code highlighting & integrated header copy button
@@ -275,7 +283,10 @@ async function enhanceBlockElement(
 
     tasks.push(
       getHljs().then((hljs) => {
-        if (isStale()) return;
+        if (isStale()) {
+          markIncomplete();
+          return;
+        }
         for (const codeEl of regularCodes) {
           const lang = [...codeEl.classList].find((c) => c.startsWith('language-'))?.slice(9) || '';
           if (lang && hljs.getLanguage(lang)) {
@@ -290,7 +301,10 @@ async function enhanceBlockElement(
   if (/\$|\\\(|\\\[/.test(raw)) {
     tasks.push(
       getKatexAutoRender().then((renderMath) => {
-        if (isStale()) return;
+        if (isStale()) {
+          markIncomplete();
+          return;
+        }
         renderMath(el, {
           delimiters: [
             { left: '$$', right: '$$', display: true },
@@ -312,7 +326,10 @@ async function enhanceBlockElement(
       (async () => {
         const themeKey = dark ? 'dark' : 'default';
         for (const codeEl of mermaidEls) {
-          if (isStale()) return;
+          if (isStale()) {
+            markIncomplete();
+            return;
+          }
           const src = codeEl.textContent || '';
           const cacheKey = `${themeKey}:${src}`;
           const fig = document.createElement('figure');
@@ -325,9 +342,15 @@ async function enhanceBlockElement(
           } else {
             try {
               const mermaid = await getMermaid(dark);
-              if (isStale()) return;
+              if (isStale()) {
+                markIncomplete();
+                return;
+              }
               const { svg: rendered } = await mermaid.render(`diagram-${++diagramCounter}`, src);
-              if (isStale()) return;
+              if (isStale()) {
+                markIncomplete();
+                return;
+              }
               svg = DOMPurify.sanitize(rendered, {
                 USE_PROFILES: { svg: true, svgFilters: true },
                 ADD_TAGS: ['foreignObject'],
@@ -341,7 +364,10 @@ async function enhanceBlockElement(
               fig.innerHTML = svg;
               codeEl.parentElement?.replaceWith(fig);
             } catch {
-              if (isStale()) return;
+              if (isStale()) {
+                markIncomplete();
+                return;
+              }
               const err = document.createElement('div');
               err.className = 'render-error';
               err.textContent = '流程图语法有误，请在编辑模式检查。';
@@ -369,20 +395,31 @@ export async function renderMarkdownIncremental(
   const isStale = () => renderVersions.get(container) !== version;
 
   const { blocks, headings } = parseMarkdownBlocks(text);
-  const existingChildren = [...container.children] as HTMLElement[];
+  const existingByKey = new Map<string, HTMLElement[]>();
+  for (const child of container.children) {
+    const el = child as HTMLElement;
+    const key = el.dataset.blockKey;
+    if (!key) continue;
+    const list = existingByKey.get(key);
+    if (list) list.push(el);
+    else existingByKey.set(key, [el]);
+  }
 
   let headingCursor = 0;
   const enhanceQueue: Promise<void>[] = [];
+  const nextNodes: HTMLElement[] = [];
 
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i];
     const headingId = b.token.type === 'heading' ? headings[headingCursor++]?.id : undefined;
     const blockKey = `${docInfo.path || docInfo.id}|${dark ? 'd' : 'l'}|${headingId || ''}|${b.raw}`;
 
-    const existing = existingChildren[i];
-    if (existing && existing.dataset.blockKey === blockKey) {
+    const bucket = existingByKey.get(blockKey);
+    const existing = bucket?.shift();
+    if (existing) {
       existing.dataset.line = String(b.line);
       existing.dataset.endLine = String(b.endLine);
+      nextNodes.push(existing);
       continue;
     }
 
@@ -392,17 +429,20 @@ export async function renderMarkdownIncremental(
     wrapper.dataset.line = String(b.line);
     wrapper.dataset.endLine = String(b.endLine);
     wrapper.innerHTML = renderSingleBlockHtml(b.token, headingId);
-
-    if (existing) {
-      container.replaceChild(wrapper, existing);
-    } else {
-      container.appendChild(wrapper);
-    }
+    nextNodes.push(wrapper);
 
     enhanceQueue.push(enhanceBlockElement(wrapper, b.raw, docInfo, dark, isStale));
   }
 
-  while (container.children.length > blocks.length) {
+  for (let i = 0; i < nextNodes.length; i++) {
+    const target = nextNodes[i];
+    const currentAtIndex = container.children[i] as HTMLElement | undefined;
+    if (currentAtIndex !== target) {
+      container.insertBefore(target, currentAtIndex || null);
+    }
+  }
+
+  while (container.children.length > nextNodes.length) {
     container.lastElementChild?.remove();
   }
 

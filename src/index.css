@@ -467,6 +467,18 @@ body,
   text-align: left;
   border-bottom: 1px solid var(--md-line);
 }
+.prose th.ta-left,
+.prose td.ta-left {
+  text-align: left;
+}
+.prose th.ta-center,
+.prose td.ta-center {
+  text-align: center;
+}
+.prose th.ta-right,
+.prose td.ta-right {
+  text-align: right;
+}
 .prose th:first-child,
 .prose td:first-child,
 .prose th:nth-child(2),

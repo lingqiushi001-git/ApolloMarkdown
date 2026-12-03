@@ -105,6 +105,8 @@ export const App: React.FC = () => {
   const draftTimersRef = useRef<Map<string, number>>(new Map());
   const autoSaveTimersRef = useRef<Map<string, number>>(new Map());
   const closingRef = useRef(false);
+  const externalCheckGenRef = useRef(0);
+  const lastBgErrorRef = useRef(0);
 
   // Latest state refs for IPC/event callbacks
   const tabsRef = useRef(tabs);
@@ -127,6 +129,17 @@ export const App: React.FC = () => {
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setToast(null), error ? 6000 : 2800);
   }, []);
+
+  const notifyBackgroundError = useCallback(
+    (label: string, err: unknown) => {
+      const now = Date.now();
+      if (now - lastBgErrorRef.current < 5000) return;
+      lastBgErrorRef.current = now;
+      const msg = err instanceof Error ? err.message : String(err || '未知错误');
+      showToast(`${label}：${msg}`, true);
+    },
+    [showToast]
+  );
 
   // Listen to macOS system appearance change
   useEffect(() => {
@@ -168,20 +181,22 @@ export const App: React.FC = () => {
     root.style.setProperty('--code-font', getCodeFontFamily(settings.codeFont));
   }, [settings, dark, systemDark]);
 
-  const persistSettings = useCallback((next: AppSettings) => {
-    if (settingsTimerRef.current) window.clearTimeout(settingsTimerRef.current);
-    settingsTimerRef.current = window.setTimeout(() => {
-      ipc('settings', next).catch(() => {});
-    }, 200);
-  }, []);
+  const persistSettings = useCallback(
+    (next: AppSettings) => {
+      if (settingsTimerRef.current) window.clearTimeout(settingsTimerRef.current);
+      settingsTimerRef.current = window.setTimeout(() => {
+        ipc('settings', next).catch((err) => notifyBackgroundError('偏好设置保存失败', err));
+      }, 200);
+    },
+    [notifyBackgroundError]
+  );
 
   const updateSetting = useCallback(
     <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => {
-      setSettings((prev) => {
-        const next = { ...prev, [key]: value };
-        persistSettings(next);
-        return next;
-      });
+      const next = { ...settingsRef.current, [key]: value };
+      settingsRef.current = next;
+      setSettings(next);
+      persistSettings(next);
     },
     [persistSettings]
   );
@@ -212,16 +227,43 @@ export const App: React.FC = () => {
   const selectWorkspace = useCallback(
     async (folder: string) => {
       setWorkspaceFolder(folder);
-      setSettings((prev) => {
-        const recent = [folder, ...prev.recentFolders.filter((f) => f !== folder)].slice(0, 10);
-        const next = { ...prev, lastFolder: folder, recentFolders: recent };
-        persistSettings(next);
-        refreshWorkspace(folder, next.pins, next.recentFolders);
-        return next;
-      });
+      const prev = settingsRef.current;
+      const recent = [folder, ...prev.recentFolders.filter((f) => f !== folder)].slice(0, 10);
+      const next = { ...prev, lastFolder: folder, recentFolders: recent };
+      settingsRef.current = next;
+      setSettings(next);
+      persistSettings(next);
+      refreshWorkspace(folder, next.pins, next.recentFolders);
     },
     [persistSettings, refreshWorkspace]
   );
+
+  // Fast mtime-first single-tab conflict check (only hashes if mtimeMs or size actually changed)
+  const checkSingleTabExternalChange = useCallback(async (tab: DocTab, gen?: number) => {
+    if (!tab.path || tab.saving || tab.transferring) return;
+    try {
+      const stat = await ipc<{ exists: boolean; mtimeMs?: number; size?: number }>('statDocument', {
+        path: tab.path,
+      });
+      if (gen !== undefined && externalCheckGenRef.current !== gen) return;
+      if (!stat.exists) {
+        setTabs((prev) => prev.map((t) => (t.id === tab.id ? { ...t, conflict: true } : t)));
+        return;
+      }
+      if (tab.mtimeMs !== undefined && stat.mtimeMs === tab.mtimeMs && stat.size === tab.size) {
+        return; // Unchanged on disk! Zero file read or SHA-256 cost.
+      }
+      const fresh = await ipc<DocumentPayload>('open', { path: tab.path });
+      if (gen !== undefined && externalCheckGenRef.current !== gen) return;
+      if (fresh.revision !== tab.revision) {
+        setTabs((prev) => prev.map((t) => (t.id === tab.id ? { ...t, conflict: true } : t)));
+      } else {
+        setTabs((prev) =>
+          prev.map((t) => (t.id === tab.id ? { ...t, mtimeMs: fresh.mtimeMs, size: fresh.size } : t))
+        );
+      }
+    } catch {}
+  }, []);
 
   // Open a document payload into a tab (does NOT forcibly clobber current workspace!)
   const openDocPayload = useCallback((doc: Partial<DocTab> & { text: string; name: string }, forceEdit = false) => {
@@ -244,6 +286,7 @@ export const App: React.FC = () => {
       const existing = tabsRef.current.find((t) => t.path === filePath);
       if (existing) {
         setActiveTabId(existing.id);
+        void checkSingleTabExternalChange(existing);
         return existing;
       }
       try {
@@ -254,7 +297,7 @@ export const App: React.FC = () => {
         return null;
       }
     },
-    [openDocPayload, showToast]
+    [checkSingleTabExternalChange, openDocPayload, showToast]
   );
 
   const handleChooseFolder = useCallback(async () => {
@@ -322,7 +365,7 @@ export const App: React.FC = () => {
           )
         );
         if (tabsRef.current.find((t) => t.id === tab.id)?.text === snapshotText) {
-          ipc('deleteDraft', { id: tab.id }).catch(() => {});
+          ipc('deleteDraft', { id: tab.id }).catch((err) => notifyBackgroundError('清理草稿失败', err));
         }
         return true;
       } catch (e) {
@@ -337,7 +380,7 @@ export const App: React.FC = () => {
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [showToast]
+    [notifyBackgroundError, showToast]
   );
 
   const saveAsOrMoveTab = useCallback(
@@ -422,7 +465,7 @@ export const App: React.FC = () => {
             eol: t.eol,
             bom: t.bom,
           };
-          ipc('saveDraft', draft).catch(() => {});
+          ipc('saveDraft', draft).catch((err) => notifyBackgroundError('草稿保存失败', err));
         }, 350)
       );
 
@@ -438,7 +481,7 @@ export const App: React.FC = () => {
         );
       }
     },
-    [saveTab]
+    [notifyBackgroundError, saveTab]
   );
 
   const closeTab = useCallback(
@@ -466,47 +509,26 @@ export const App: React.FC = () => {
       if (autoT) window.clearTimeout(autoT);
       const draftT = draftTimersRef.current.get(tabId);
       if (draftT) window.clearTimeout(draftT);
-      ipc('deleteDraft', { id: tabId }).catch(() => {});
+      ipc('deleteDraft', { id: tabId }).catch((err) => notifyBackgroundError('清理草稿失败', err));
       editorRef.current?.forgetDoc(tabId);
 
-      setTabs((prev) => {
-        const next = prev.filter((t) => t.id !== tabId);
-        if (activeTabIdRef.current === tabId) {
-          setActiveTabId(next.at(-1)?.id || null);
-        }
-        return next;
-      });
+      const nextTabs = tabsRef.current.filter((t) => t.id !== tabId);
+      tabsRef.current = nextTabs;
+      setTabs(nextTabs);
+      if (activeTabIdRef.current === tabId) {
+        setActiveTabId(nextTabs.at(-1)?.id || null);
+      }
       return true;
     },
-    [saveTab]
+    [notifyBackgroundError, saveTab]
   );
 
-  // Fast mtime-first conflict check (only hashes if mtimeMs or size actually changed!)
+  // Concurrent mtime-first conflict check with latest-generation guard
   const checkExternalChanges = useCallback(async () => {
-    for (const tab of [...tabsRef.current]) {
-      if (!tab.path || tab.saving || tab.transferring) continue;
-      try {
-        const stat = await ipc<{ exists: boolean; mtimeMs?: number; size?: number }>('statDocument', {
-          path: tab.path,
-        });
-        if (!stat.exists) {
-          setTabs((prev) => prev.map((t) => (t.id === tab.id ? { ...t, conflict: true } : t)));
-          continue;
-        }
-        if (tab.mtimeMs !== undefined && stat.mtimeMs === tab.mtimeMs && stat.size === tab.size) {
-          continue; // Unchanged on disk! Zero file read or SHA-256 cost.
-        }
-        const fresh = await ipc<DocumentPayload>('open', { path: tab.path });
-        if (fresh.revision !== tab.revision) {
-          setTabs((prev) => prev.map((t) => (t.id === tab.id ? { ...t, conflict: true } : t)));
-        } else {
-          setTabs((prev) =>
-            prev.map((t) => (t.id === tab.id ? { ...t, mtimeMs: fresh.mtimeMs, size: fresh.size } : t))
-          );
-        }
-      } catch {}
-    }
-  }, []);
+    const gen = ++externalCheckGenRef.current;
+    const snapshot = [...tabsRef.current];
+    await Promise.allSettled(snapshot.map((tab) => checkSingleTabExternalChange(tab, gen)));
+  }, [checkSingleTabExternalChange]);
 
   const reloadActiveTab = useCallback(async () => {
     const tab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
@@ -686,7 +708,7 @@ export const App: React.FC = () => {
 
   // Image importing (pick / paste / drop)
   const importImageFiles = useCallback(
-    async (files: { name: string; bytes: number[] }[]) => {
+    async (files: { name: string; bytes: Uint8Array }[]) => {
       const tab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
       if (!tab || tab.mode === 'read') return;
       try {
@@ -706,7 +728,7 @@ export const App: React.FC = () => {
 
   const handlePickImage = useCallback(async () => {
     try {
-      const picked = await ipc<{ name: string; bytes: number[] } | null>('pickImage');
+      const picked = await ipc<{ name: string; bytes: Uint8Array } | null>('pickImage');
       if (picked) await importImageFiles([picked]);
     } catch (e) {
       showToast((e as Error).message, true);
@@ -720,7 +742,7 @@ export const App: React.FC = () => {
           fileList.map(async (f) => {
             if (f.size > 30 * 1024 * 1024) throw new Error('单张图片不能超过 30 MB');
             const buf = await f.arrayBuffer();
-            return { name: f.name || '粘贴图片.png', bytes: Array.from(new Uint8Array(buf)) };
+            return { name: f.name || '粘贴图片.png', bytes: new Uint8Array(buf) };
           })
         );
         await importImageFiles(converted);

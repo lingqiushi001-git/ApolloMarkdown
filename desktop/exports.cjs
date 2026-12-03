@@ -2,10 +2,12 @@ const {Document,Packer,Paragraph,TextRun,HeadingLevel,Table,TableRow,TableCell,I
 async function makeWord(blocks){
  const runs=values=>(values||[]).flatMap(run=>{
   if(run.image){const match=/^data:image\/(png|jpeg|gif|bmp);base64,(.+)$/s.exec(run.image);if(!match)return [new TextRun('[图片：该格式请使用 HTML 或 PDF 导出]')];const scale=Math.min(1,580/Math.max(1,run.width),650/Math.max(1,run.height));return [new ImageRun({type:match[1]==='jpeg'?'jpg':match[1],data:Buffer.from(match[2],'base64'),transformation:{width:Math.max(1,Math.round(run.width*scale)),height:Math.max(1,Math.round(run.height*scale))}})]}
-  const children=String(run.text||'').split(/\r?\n/).map((text,index)=>new TextRun({text,bold:!!run.bold,italics:!!run.italics,strike:!!run.strike,...(index?{break:1}:{}),...(run.code?{font:'SF Mono',shading:{type:ShadingType.CLEAR,fill:'F5F6F7'}}:{})}));return run.link&&/^https?:/i.test(run.link)?[new ExternalHyperlink({link:run.link,children})]:children;
+  const wordCodeFont=process.platform==='win32'?'Consolas':'SF Mono';
+  const wordBodyFont=process.platform==='win32'?'Microsoft YaHei':'PingFang SC';
+  const children=String(run.text||'').split(/\r?\n/).map((text,index)=>new TextRun({text,bold:!!run.bold,italics:!!run.italics,strike:!!run.strike,...(index?{break:1}:{}),...(run.code?{font:wordCodeFont,shading:{type:ShadingType.CLEAR,fill:'F5F6F7'}}:{})}));return run.link&&/^https?:/i.test(run.link)?[new ExternalHyperlink({link:run.link,children})]:children;
  });
  const children=(blocks||[]).map(block=>block.type==='table'?new Table({width:{size:100,type:WidthType.PERCENTAGE},rows:(block.rows||[]).map(row=>new TableRow({children:row.map(cell=>new TableCell({children:[new Paragraph({children:runs(cell)})]}))}))}):new Paragraph({children:runs(block.runs),...(block.type==='heading'?{heading:HeadingLevel['HEADING_'+Math.min(6,block.level)]}:{}),...(block.code?{style:'Code',shading:{type:ShadingType.CLEAR,fill:'F5F6F7'},spacing:{before:120,after:160}}:{}),...(block.quote?{indent:{left:360},border:{left:{style:BorderStyle.SINGLE,size:18,color:'296D64',space:8}},spacing:{before:100,after:160}}:{spacing:{after:160}})}));
- return Packer.toBuffer(new Document({creator:'ApolloMarkdown',styles:{default:{document:{run:{font:'PingFang SC',size:24},paragraph:{spacing:{line:360}}}}},sections:[{children}]}));
+ return Packer.toBuffer(new Document({creator:'ApolloMarkdown',styles:{default:{document:{run:{font:wordBodyFont,size:24},paragraph:{spacing:{line:360}}}}},sections:[{children}]}));
 }
 async function renderExport({BrowserWindow,html,format}){
  const win=new BrowserWindow({show:false,width:1000,height:800,enableLargerThanScreen:true,webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false,javascript:true,offscreen:true,backgroundThrottling:false}});
