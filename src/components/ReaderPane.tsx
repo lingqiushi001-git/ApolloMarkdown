@@ -3,6 +3,7 @@ import { FilePlus2, FileText, FolderOpen } from 'lucide-react';
 import type { DocTab, FlatFileEntry, HeadingItem } from '../types';
 import { applySearchHighlights, renderMarkdownIncremental } from '../lib/markdown';
 import type { LightboxPayload } from './LightboxModal';
+import { shortcutLabel } from '../lib/platform';
 
 export interface ReaderHandle {
   scrollToLine: (line: number) => void;
@@ -268,7 +269,7 @@ export const ReaderPane = forwardRef<ReaderHandle, ReaderPaneProps>(
                   <FilePlus2 className="w-3.5 h-3.5 text-[var(--md-accent)] shrink-0" />
                   <span>新建文档</span>
                 </span>
-                <span className="text-[11.5px] text-[var(--md-muted)]">立即写作 · ⌘N</span>
+                <span className="text-[11.5px] text-[var(--md-muted)]">立即写作 · {shortcutLabel('Mod+N')}</span>
               </button>
 
               <button
@@ -280,7 +281,7 @@ export const ReaderPane = forwardRef<ReaderHandle, ReaderPaneProps>(
                   <FolderOpen className="w-3.5 h-3.5 text-[var(--md-accent)] shrink-0" />
                   <span>打开工作区</span>
                 </span>
-                <span className="text-[11.5px] text-[var(--md-muted)]">切换目录 · ⌘⇧O</span>
+                <span className="text-[11.5px] text-[var(--md-muted)]">切换目录 · {shortcutLabel('Mod+Shift+O')}</span>
               </button>
 
               <button
@@ -292,7 +293,7 @@ export const ReaderPane = forwardRef<ReaderHandle, ReaderPaneProps>(
                   <FileText className="w-3.5 h-3.5 text-[var(--md-muted)] shrink-0" />
                   <span>打开文档</span>
                 </span>
-                <span className="text-[11.5px] text-[var(--md-muted)]">单篇阅读 · ⌘O</span>
+                <span className="text-[11.5px] text-[var(--md-muted)]">单篇阅读 · {shortcutLabel('Mod+O')}</span>
               </button>
             </div>
 

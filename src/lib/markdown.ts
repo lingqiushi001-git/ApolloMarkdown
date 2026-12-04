@@ -158,13 +158,14 @@ function transformCalloutHtml(html: string): string {
   return `<div class="callout ${meta.cls}"><div class="callout-title">${meta.label}</div><div class="callout-body">${bodyHtml}</div></div>`;
 }
 
-let activeHeadingId: string | undefined;
+type HeadingTokenWithId = Token & { headingId?: string };
 
 const blockMarked = new Marked({ gfm: true, breaks: false });
 blockMarked.use({
   renderer: {
     heading(t) {
-      const idAttr = activeHeadingId ? ` id="${activeHeadingId}"` : '';
+      const id = (t as HeadingTokenWithId).headingId;
+      const idAttr = id ? ` id="${id}"` : '';
       return `<h${t.depth}${idAttr}>${this.parser.parseInline(t.tokens)}</h${t.depth}>`;
     },
     code(t) {
@@ -196,13 +197,10 @@ blockMarked.use({
 });
 
 function renderSingleBlockHtml(token: Token, headingId?: string): string {
-  let html: string;
-  activeHeadingId = headingId;
-  try {
-    html = blockMarked.parser([token]);
-  } finally {
-    activeHeadingId = undefined;
+  if (headingId) {
+    (token as HeadingTokenWithId).headingId = headingId;
   }
+  let html = blockMarked.parser([token]);
   if (token.type === 'blockquote') {
     html = transformCalloutHtml(html);
   }

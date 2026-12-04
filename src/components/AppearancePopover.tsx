@@ -67,7 +67,6 @@ export const AppearancePopover: React.FC<AppearancePopoverProps> = ({ open, dark
         <div className="grid grid-cols-4 gap-1.5">
           {SURFACE_THEMES.map((t) => {
             const active = settings.theme === t.id;
-            const isAuto = t.id === 'auto';
             return (
               <button
                 key={t.id}
@@ -79,7 +78,7 @@ export const AppearancePopover: React.FC<AppearancePopoverProps> = ({ open, dark
                     : 'border-[var(--md-line)] text-[var(--md-secondary)] hover:border-[var(--md-line-strong)] hover:text-[var(--md-ink)]'
                 }`}
               >
-                {isAuto ? (
+                {t.id === 'auto' ? (
                   <span
                     className="w-full h-6 rounded-[5px] border border-neutral-500/30 flex overflow-hidden"
                     style={{ background: 'linear-gradient(135deg, #ffffff 50%, #1a1e24 50%)' }}

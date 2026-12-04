@@ -1,13 +1,17 @@
 import type { AccentColor, CodeFont, ReadingFont, SurfaceTheme } from '../types';
 
-export interface SurfaceThemeMeta {
-  id: SurfaceTheme;
+export interface SurfaceThemeCardMeta {
+  id: 'auto';
   label: string;
   dark: boolean;
   swatchBg: string;
   swatchSide: string;
   swatchInk: string;
   swatchMuted: string;
+}
+
+export interface SurfaceThemeColors extends Omit<SurfaceThemeCardMeta, 'id'> {
+  id: Exclude<SurfaceTheme, 'auto'>;
   bg: string;
   side: string;
   elevated: string;
@@ -22,6 +26,8 @@ export interface SurfaceThemeMeta {
   shadow: string;
 }
 
+export type SurfaceThemeMeta = SurfaceThemeCardMeta | SurfaceThemeColors;
+
 export const SURFACE_THEMES: SurfaceThemeMeta[] = [
   {
     id: 'auto',
@@ -31,18 +37,6 @@ export const SURFACE_THEMES: SurfaceThemeMeta[] = [
     swatchSide: '#e5e7eb',
     swatchInk: '#1c2128',
     swatchMuted: '#6b7280',
-    bg: '#ffffff',
-    side: '#f6f7f9',
-    elevated: '#ffffff',
-    ink: '#1c2128',
-    secondary: '#4b5563',
-    muted: '#6b7280',
-    line: 'rgba(15, 23, 42, 0.09)',
-    lineStrong: 'rgba(15, 23, 42, 0.18)',
-    codeBg: '#f4f6f8',
-    codeHead: '#eceff3',
-    hover: 'rgba(15, 23, 42, 0.045)',
-    shadow: '0 18px 42px rgba(28, 24, 16, 0.12), 0 0 0 1px rgba(15, 23, 42, 0.09)',
   },
   {
     id: 'pure',
@@ -252,12 +246,15 @@ export function getCodeFontFamily(font: CodeFont): string {
   return CODE_FONTS.find((f) => f.id === font)?.family || CODE_FONTS[0].family;
 }
 
-export function resolveSurfaceColors(theme: SurfaceTheme, systemDark?: boolean): SurfaceThemeMeta {
+export function resolveSurfaceColors(theme: SurfaceTheme, systemDark?: boolean): SurfaceThemeColors {
   if (theme === 'auto') {
     const dark = systemDark ?? isDarkSurface('auto');
-    return SURFACE_THEMES.find((t) => t.id === (dark ? 'night' : 'pure'))!;
+    return SURFACE_THEMES.find((t): t is SurfaceThemeColors => t.id === (dark ? 'night' : 'pure'))!;
   }
-  return SURFACE_THEMES.find((t) => t.id === theme) || SURFACE_THEMES[1];
+  return (
+    SURFACE_THEMES.find((t): t is SurfaceThemeColors => t.id === theme) ||
+    (SURFACE_THEMES[1] as SurfaceThemeColors)
+  );
 }
 
 export function resolveAccentColors(accent: AccentColor, dark: boolean): { accent: string; tint: string } {

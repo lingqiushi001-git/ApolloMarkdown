@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import type { AppSettings, DocTab, ViewMode } from '../types';
+import { shortcutLabel } from '../lib/platform';
 
 interface TitleBarProps {
   platform: string;
@@ -150,7 +151,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           type="button"
           className={iconBtn(settings.sidebar && !zenMode)}
           onClick={onToggleSidebar}
-          title={settings.sidebar && !zenMode ? '收起工作区 (⌘\\)' : '展开工作区 (⌘\\)'}
+          title={settings.sidebar && !zenMode ? `收起工作区 (${shortcutLabel('Mod+\\', platform)})` : `展开工作区 (${shortcutLabel('Mod+\\', platform)})`}
           aria-label="切换工作区侧栏"
         >
           <PanelLeft className="w-[15px] h-[15px]" />
@@ -212,7 +213,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         <button
           type="button"
           onClick={onNewDoc}
-          title="新建文档 (⌘N)"
+          title={`新建文档 (${shortcutLabel('Mod+N', platform)})`}
           aria-label="新建文档"
           className="inline-flex items-center justify-center w-7 h-7 rounded-[7px] text-[var(--md-muted)] hover:text-[var(--md-ink)] hover:bg-[var(--md-hover)] shrink-0 cursor-pointer transition-colors"
         >
@@ -304,7 +305,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           type="button"
           className={iconBtn(searchOpen)}
           onClick={onToggleSearch}
-          title="查找与全局检索 (⌘F)"
+          title={`查找与全局检索 (${shortcutLabel('Mod+F', platform)})`}
           aria-label="查找"
         >
           <Search className="w-[15px] h-[15px]" />
@@ -315,7 +316,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           disabled={!hasDoc}
           className={iconBtn(hasDoc && settings.outline && !zenMode)}
           onClick={onToggleOutline}
-          title={hasDoc ? '切换本文目录 (⌘⇧L)' : '打开文档后可查看目录'}
+          title={hasDoc ? `切换本文目录 (${shortcutLabel('Mod+Shift+L', platform)})` : '打开文档后可查看目录'}
           aria-label="目录"
         >
           <TableOfContents className="w-[15px] h-[15px]" />
@@ -336,7 +337,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           disabled={!hasDoc}
           className={iconBtn(hasDoc && zenMode)}
           onClick={onToggleZen}
-          title={zenMode ? '退出专注阅读模式 (⌥⌘Z)' : '专注阅读模式：收起双侧栏并淡化边栏 (⌥⌘Z)'}
+          title={zenMode ? `退出专注阅读模式 (${shortcutLabel('Mod+Alt+Z', platform)})` : `专注阅读模式：收起双侧栏并淡化边栏 (${shortcutLabel('Mod+Alt+Z', platform)})`}
           aria-label="专注阅读"
         >
           {zenMode ? <Minimize2 className="w-[15px] h-[15px]" /> : <Maximize2 className="w-[15px] h-[15px]" />}
@@ -346,7 +347,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           type="button"
           className={iconBtn(false)}
           onClick={onOpenSettings}
-          title="偏好设置 (⌘,)"
+          title={`偏好设置 (${shortcutLabel('Mod+,', platform)})`}
           aria-label="偏好设置"
         >
           <Settings className="w-[15px] h-[15px]" />

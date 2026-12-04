@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import DOMPurify from 'dompurify';
 import { RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-react';
 
@@ -16,6 +16,7 @@ interface LightboxModalProps {
 
 export const LightboxModal: React.FC<LightboxModalProps> = ({ payload, onClose }) => {
   const [scale, setScale] = useState(1);
+  const boxRef = useRef<HTMLDivElement>(null);
 
   const safeSvgHtml = useMemo(() => {
     if (payload?.kind !== 'svg' || !payload.svgHtml) return '';
@@ -24,6 +25,18 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({ payload, onClose }
       ADD_TAGS: ['foreignObject'],
       ADD_ATTR: ['xmlns'],
     });
+  }, [payload]);
+
+  useEffect(() => {
+    const el = boxRef.current;
+    if (!el || !payload) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      e.preventDefault();
+      setScale((s) => Math.max(0.4, Math.min(4, +(s + (e.deltaY < 0 ? 0.12 : -0.12)).toFixed(2))));
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
   }, [payload]);
 
   useEffect(() => {
@@ -43,15 +56,10 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({ payload, onClose }
 
   return (
     <div
+      ref={boxRef}
       className="fixed inset-0 z-50 flex flex-col bg-black/75 backdrop-blur-xs select-none"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
-      }}
-      onWheel={(e) => {
-        if (e.ctrlKey || e.metaKey) {
-          e.preventDefault();
-          setScale((s) => Math.max(0.4, Math.min(4, +(s + (e.deltaY < 0 ? 0.12 : -0.12)).toFixed(2))));
-        }
       }}
     >
       {/* Top Controls */}

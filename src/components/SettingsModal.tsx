@@ -1,6 +1,7 @@
 import React from 'react';
 import { X } from 'lucide-react';
 import type { AppSettings } from '../types';
+import { shortcutLabel } from '../lib/platform';
 
 interface SettingsModalProps {
   open: boolean;
@@ -42,7 +43,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
               onChange={(e) => onUpdate('save', e.target.value as 'manual' | 'auto')}
               className="h-8 px-2.5 rounded-lg border border-[var(--md-line)] bg-[var(--md-bg)] text-[var(--md-ink)]"
             >
-              <option value="manual">手动保存 (⌘S)</option>
+              <option value="manual">手动保存 ({shortcutLabel('Mod+S')})</option>
               <option value="auto">自动保存</option>
             </select>
           </div>

@@ -1,7 +1,7 @@
 import type { AppSettings, DocTab } from '../types';
 import { ipc } from './desktop';
 import { renderMarkdownIncremental } from './markdown';
-import { getReadingFontFamily, isDarkSurface, resolveAccentColors, resolveSurfaceColors } from './themes';
+import { getCodeFontFamily, getReadingFontFamily, isDarkSurface, resolveAccentColors, resolveSurfaceColors } from './themes';
 
 interface WordRun {
   text?: string;
@@ -15,11 +15,16 @@ interface WordRun {
   height?: number;
 }
 
+interface WordTableCell {
+  runs: WordRun[];
+  align: 'left' | 'center' | 'right';
+}
+
 interface WordBlock {
   type: 'heading' | 'table' | 'paragraph';
   level?: number;
   runs?: WordRun[];
-  rows?: WordRun[][][];
+  rows?: WordTableCell[][];
   code?: boolean;
   quote?: boolean;
 }
@@ -28,7 +33,7 @@ function escapeHtml(s: string): string {
   return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] || c));
 }
 
-async function svgToPngData(svg: SVGSVGElement): Promise<{ image: string; width: number; height: number }> {
+async function svgToPngData(svg: SVGSVGElement, background = '#ffffff'): Promise<{ image: string; width: number; height: number }> {
   const rect = svg.getBoundingClientRect();
   const vb = svg.viewBox?.baseVal;
   const width = Math.max(1, Math.round(rect.width || vb?.width || Number(svg.getAttribute('width')) || 600));
@@ -46,13 +51,13 @@ async function svgToPngData(svg: SVGSVGElement): Promise<{ image: string; width:
   canvas.width = Math.max(1, Math.round(width * scale));
   canvas.height = Math.max(1, Math.round(height * scale));
   const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = '#ffffff';
+  ctx.fillStyle = background;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
   return { image: canvas.toDataURL('image/png'), width, height };
 }
 
-function collectRuns(root: Node): WordRun[] {
+function collectRuns(root: Node, initialStyle: Partial<WordRun> = {}): WordRun[] {
   const runs: WordRun[] = [];
   const walk = (node: Node, style: Partial<WordRun> = {}) => {
     if (node.nodeType === Node.TEXT_NODE) {
@@ -70,6 +75,10 @@ function collectRuns(root: Node): WordRun[] {
     const next = { ...style };
     if (tag === 'BR') {
       runs.push({ text: '\n' });
+      return;
+    }
+    if (tag === 'INPUT' && (el as HTMLInputElement).type === 'checkbox') {
+      runs.push({ text: (el as HTMLInputElement).checked ? '☑ ' : '☐ ', ...style });
       return;
     }
     if (tag === 'STRONG' || tag === 'B') next.bold = true;
@@ -93,7 +102,7 @@ function collectRuns(root: Node): WordRun[] {
     }
     for (const child of el.childNodes) walk(child, next);
   };
-  walk(root);
+  walk(root, initialStyle);
   return runs;
 }
 
@@ -108,6 +117,11 @@ export async function buildExportPayload(doc: DocTab, settings: AppSettings): Pr
   try {
     const useTheme = !!settings.exportTheme;
     const dark = useTheme && isDarkSurface(settings.theme);
+    const surface = useTheme ? resolveSurfaceColors(settings.theme) : resolveSurfaceColors('pure');
+    const accent = resolveAccentColors(settings.accent, dark);
+    const fontFamily = getReadingFontFamily(settings.font);
+    const codeFontFamily = getCodeFontFamily(settings.codeFont);
+
     await renderMarkdownIncremental(article, doc.text, { id: doc.id, path: doc.path }, dark);
 
     for (const btn of article.querySelectorAll('button')) btn.remove();
@@ -159,7 +173,16 @@ export async function buildExportPayload(doc: DocTab, settings: AppSettings): Pr
         const table = targetEl as HTMLTableElement;
         blocks.push({
           type: 'table',
-          rows: [...table.rows].map((row) => [...row.cells].map((cell) => collectRuns(cell))),
+          rows: [...table.rows].map((row) =>
+            [...row.cells].map((cell) => ({
+              runs: collectRuns(cell, cell.tagName === 'TH' ? { bold: true } : {}),
+              align: cell.classList.contains('ta-center')
+                ? 'center'
+                : cell.classList.contains('ta-right')
+                  ? 'right'
+                  : 'left',
+            }))
+          ),
         });
       } else if (tag === 'UL' || tag === 'OL') {
         const children = [...targetEl.children];
@@ -171,7 +194,7 @@ export async function buildExportPayload(doc: DocTab, settings: AppSettings): Pr
         });
       } else if (tag === 'FIGURE' && targetEl.querySelector('svg')) {
         try {
-          const png = await svgToPngData(targetEl.querySelector('svg')!);
+          const png = await svgToPngData(targetEl.querySelector('svg')!, surface.bg);
           blocks.push({ type: 'paragraph', runs: [png] });
         } catch {
           blocks.push({ type: 'paragraph', runs: [{ text: '[流程图] ' + (targetEl.textContent || '').trim() }] });
@@ -212,9 +235,11 @@ export async function buildExportPayload(doc: DocTab, settings: AppSettings): Pr
       } catch {}
     }
 
-    const surface = useTheme ? resolveSurfaceColors(settings.theme) : resolveSurfaceColors('pure');
-    const accent = resolveAccentColors(settings.accent, dark);
-    const fontFamily = getReadingFontFamily(settings.font);
+    const rootStyle = document.documentElement.style;
+    const inheritedVars = Array.from({ length: rootStyle.length }, (_, i) => rootStyle[i])
+      .filter((n) => n.startsWith('--'))
+      .map((n) => `        ${n}: ${rootStyle.getPropertyValue(n)};`)
+      .join('\n');
 
     const exportCss = `
       html, body {
@@ -223,6 +248,7 @@ export async function buildExportPayload(doc: DocTab, settings: AppSettings): Pr
         margin: 0;
         background: ${surface.bg};
         color: ${surface.ink};
+${inheritedVars}
         --md-bg: ${surface.bg};
         --md-side: ${surface.side};
         --md-elevated: ${surface.elevated};
@@ -230,6 +256,7 @@ export async function buildExportPayload(doc: DocTab, settings: AppSettings): Pr
         --md-secondary: ${surface.secondary};
         --md-muted: ${surface.muted};
         --md-line: ${surface.line};
+        --md-line-strong: ${surface.lineStrong};
         --md-code-bg: ${surface.codeBg};
         --md-code-head: ${surface.codeHead};
         --md-accent: ${accent.accent};
@@ -239,6 +266,7 @@ export async function buildExportPayload(doc: DocTab, settings: AppSettings): Pr
         --read-spacing: ${settings.spacing}px;
         --read-margin: ${settings.margin}px;
         --read-font: ${fontFamily};
+        --code-font: ${codeFontFamily};
         --read-width: 900px;
       }
       .prose {

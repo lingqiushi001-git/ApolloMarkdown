@@ -2,6 +2,22 @@
 
 All notable changes to **ApolloMarkdown** will be documented in this file.
 
+## [2.2.2] - 2026-12-04
+
+### 专项复核问题清零与工程化基建
+
+#### 启动、发布链路与工程基建
+- **MIT 开源授权与质量门禁**：新增根级 `LICENSE`（MIT）与 `package.json` 授权声明；接入 ESLint（`npm run lint`）与 Vitest 核心单元测试（`npm run test`，覆盖 `files.cjs`、`links.cjs`、`markdown.ts` 与 `platform.ts`）。
+- **幂等启动（`N1`）**：`desktop/main.cjs` 的 `bootstrap` 改用 `[...pendingFiles]` 只读返回，消除 StrictMode 或窗口重载二次挂载静默丢弃命令行传入文档的问题。
+- **发布溯源与构建环境守卫（`N2`）**：锁定 `.github/workflows/release-win.yml` 仅在推送 `v*` 标签且通过 `package.json` 版本校验后上传 Release，并在 CI 中门禁 `lint` 与 `test`；`build:web` 显式指定 `--mode production` 防止外壳环境变量污染生产产物。
+
+#### 导出保真与跨平台交互体验
+- **导出链路全面补强（`D1`–`D4`）**：导出样式改为自动采集全部运行时 CSS 自定义变量（修复丢失 `--code-font` 与 `--md-line-strong`）；Word 导出新增表格对齐（左/中/右）、表头自动加粗及任务列表复选框（`☑` / `☐`）保留；Mermaid 转 PNG 按当前纸面底色填充，消除深色主题下的白方块。
+- **目录与弹窗交互修复（`N3`、`N4`、`D5`）**：为 `OutlinePane` 补充文档级 `key` 彻底隔离跨文档折叠状态；全局快捷键屏蔽弹窗输入框与输入法组字期间的标签切换穿透；`LightboxModal` 改用原生 `{ passive: false }` 滚轮监听确保 `Ctrl/Cmd + 滚轮` 缩放不触发背景滚动。
+- **平台化快捷键文案与代码洁净度（`N5`、`N7`、`N8`、`P1-4`）**：新增 `platform.ts` 在 Windows 上统一展示 `Ctrl / Alt` 快捷键提示；移除 `markdown.ts` 模块级 `activeHeadingId` 全局变量；补全后台错误提示、侧栏/分屏拖拽 `pointercancel` 与卸载清理，并移除冗余类型与死字段。
+
+---
+
 ## [2.2.1] - 2026-12-03
 
 ### 本文目录优化、Windows 支持与核心缺陷修复

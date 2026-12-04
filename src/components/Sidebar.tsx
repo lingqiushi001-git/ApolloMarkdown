@@ -13,6 +13,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import type { TreeNode } from '../types';
+import { shortcutLabel } from '../lib/platform';
 
 interface SidebarProps {
   width: number;
@@ -82,6 +83,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [filterText, setFilterText] = useState('');
   const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(() => new Set());
   const switcherRef = useRef<HTMLDivElement>(null);
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      resizeCleanupRef.current?.();
+    };
+  }, []);
 
   useEffect(() => {
     if (!switcherOpen) return;
@@ -111,17 +119,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const startResize = (e: React.PointerEvent) => {
     if (e.button !== 0) return;
     e.preventDefault();
+    resizeCleanupRef.current?.();
     const startX = e.clientX;
     const startW = width;
     const onMove = (ev: PointerEvent) => {
       onResize(Math.max(190, Math.min(380, startW + (ev.clientX - startX))));
     };
-    const onUp = () => {
+    const cleanup = () => {
       window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointerup', cleanup);
+      window.removeEventListener('pointercancel', cleanup);
+      resizeCleanupRef.current = null;
     };
+    resizeCleanupRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointerup', cleanup);
+    window.addEventListener('pointercancel', cleanup);
   };
 
   const renderNodes = (nodes: TreeNode[]) =>
@@ -197,7 +210,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <button
             type="button"
             onClick={onNewDoc}
-            title="在当前工作区新建文档 (⌘N)"
+            title={`在当前工作区新建文档 (${shortcutLabel('Mod+N')})`}
             className="inline-flex items-center justify-center w-8 h-8 rounded-[8px] border border-transparent hover:border-[var(--md-line)] hover:bg-[var(--md-elevated)] text-[var(--md-muted)] hover:text-[var(--md-ink)] cursor-pointer transition-colors shrink-0"
           >
             <FilePlus2 className="w-4 h-4" />
@@ -368,10 +381,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <button
               type="button"
               onClick={onOpenQuickOpen}
-              title="快速跳转文档 (⌘P)"
+              title={`快速跳转文档 (${shortcutLabel('Mod+P')})`}
               className="font-mono text-[10px] px-1.5 py-0.5 rounded-[4px] border border-[var(--md-line)] bg-[var(--md-elevated)] text-[var(--md-muted)] hover:text-[var(--md-ink)] hover:border-[var(--md-line-strong)] cursor-pointer transition-colors"
             >
-              ⌘P 快开
+              {shortcutLabel('Mod+P')} 快开
             </button>
           )}
           {workspaceFolder && (

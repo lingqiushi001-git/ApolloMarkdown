@@ -48,9 +48,6 @@ function makeTab(partial: Partial<DocTab> = {}): DocTab {
     mode: 'read',
     dirty: false,
     conflict: false,
-    readTop: 0,
-    editTop: 0,
-    cursor: 0,
     generation: 0,
     ...partial,
   };
@@ -107,6 +104,13 @@ export const App: React.FC = () => {
   const closingRef = useRef(false);
   const externalCheckGenRef = useRef(0);
   const lastBgErrorRef = useRef(0);
+  const splitResizeCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      splitResizeCleanupRef.current?.();
+    };
+  }, []);
 
   // Latest state refs for IPC/event callbacks
   const tabsRef = useRef(tabs);
@@ -262,8 +266,15 @@ export const App: React.FC = () => {
           prev.map((t) => (t.id === tab.id ? { ...t, mtimeMs: fresh.mtimeMs, size: fresh.size } : t))
         );
       }
-    } catch {}
-  }, []);
+    } catch (err) {
+      const code = (err as Error & { code?: string })?.code;
+      if (code === 'ENOENT') {
+        setTabs((prev) => prev.map((t) => (t.id === tab.id ? { ...t, conflict: true } : t)));
+      } else {
+        notifyBackgroundError('检测外部修改失败', err);
+      }
+    }
+  }, [notifyBackgroundError]);
 
   // Open a document payload into a tab (does NOT forcibly clobber current workspace!)
   const openDocPayload = useCallback((doc: Partial<DocTab> & { text: string; name: string }, forceEdit = false) => {
@@ -420,7 +431,7 @@ export const App: React.FC = () => {
               : t
           )
         );
-        ipc('deleteDraft', { id: tab.id }).catch(() => {});
+        ipc('deleteDraft', { id: tab.id }).catch((err) => notifyBackgroundError('清理草稿失败', err));
         if (workspaceRef.current) refreshWorkspace(workspaceRef.current);
         showToast(move ? '文档及关联图片已移动' : '已保存文档');
         return true;
@@ -430,7 +441,7 @@ export const App: React.FC = () => {
         return false;
       }
     },
-    [refreshWorkspace, showToast]
+    [notifyBackgroundError, refreshWorkspace, showToast]
   );
 
   // Schedule single-document draft save + optional auto-save
@@ -547,12 +558,12 @@ export const App: React.FC = () => {
       setTabs((prev) =>
         prev.map((t) => (t.id === tab.id ? { ...t, ...fresh, dirty: false, conflict: false } : t))
       );
-      ipc('deleteDraft', { id: tab.id }).catch(() => {});
+      ipc('deleteDraft', { id: tab.id }).catch((err) => notifyBackgroundError('清理草稿失败', err));
       showToast('已重新加载最新文档');
     } catch (e) {
       showToast((e as Error).message, true);
     }
-  }, [showToast]);
+  }, [notifyBackgroundError, showToast]);
 
   const trashTarget = useCallback(
     async (target: string) => {
@@ -573,13 +584,12 @@ export const App: React.FC = () => {
       try {
         await ipc('trash', { path: targetPath });
         if (tab) {
-          ipc('deleteDraft', { id: tab.id }).catch(() => {});
+          ipc('deleteDraft', { id: tab.id }).catch((err) => notifyBackgroundError('清理草稿失败', err));
           editorRef.current?.forgetDoc(tab.id);
-          setTabs((prev) => {
-            const next = prev.filter((t) => t.id !== tab.id);
-            if (activeTabIdRef.current === tab.id) setActiveTabId(next.at(-1)?.id || null);
-            return next;
-          });
+          const nextTabs = tabsRef.current.filter((t) => t.id !== tab.id);
+          tabsRef.current = nextTabs;
+          setTabs(nextTabs);
+          if (activeTabIdRef.current === tab.id) setActiveTabId(nextTabs.at(-1)?.id || null);
         }
         if (workspaceRef.current) refreshWorkspace(workspaceRef.current);
         showToast('已移至废纸篓');
@@ -587,7 +597,7 @@ export const App: React.FC = () => {
         showToast((e as Error).message, true);
       }
     },
-    [closeTab, refreshWorkspace, showToast]
+    [closeTab, notifyBackgroundError, refreshWorkspace, showToast]
   );
 
   const exportTarget = useCallback(
@@ -759,7 +769,7 @@ export const App: React.FC = () => {
       path: activeTab?.path || null,
       name: activeTab?.name || '',
       dirty: !!activeTab?.dirty,
-    }).catch(() => {});
+    }).catch((err) => console.warn('windowState sync failed:', err));
   }, [activeTab?.path, activeTab?.name, activeTab?.dirty]);
 
   // Bootstrap once on mount
@@ -975,7 +985,14 @@ export const App: React.FC = () => {
   // Global keyboard shortcuts (Cmd+P Quick Open, Cmd+1..9 Tab Switch, Alt+Cmd+Z Zen Mode)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing) return;
+      const el = document.activeElement as HTMLElement | null;
+      const typing =
+        !!el &&
+        (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
       const mod = e.metaKey || e.ctrlKey;
+      if (typing && !mod) return;
+      if (typing && /^[1-9]$/.test(e.key)) return;
       if (mod && e.key.toLowerCase() === 'p' && !e.shiftKey) {
         e.preventDefault();
         setQuickOpen((v) => !v);
@@ -1026,6 +1043,7 @@ export const App: React.FC = () => {
   const startSplitResize = (e: React.PointerEvent) => {
     if (e.button !== 0 || !panesRef.current) return;
     e.preventDefault();
+    splitResizeCleanupRef.current?.();
     setSplitDragging(true);
     const rect = panesRef.current.getBoundingClientRect();
     const onMove = (ev: PointerEvent) => {
@@ -1033,13 +1051,17 @@ export const App: React.FC = () => {
       const pct = settingsRef.current.swapped ? 100 - raw : raw;
       updateSetting('editorPercent', Math.max(25, Math.min(75, Math.round(pct))));
     };
-    const onUp = () => {
+    const cleanup = () => {
       setSplitDragging(false);
       window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointerup', cleanup);
+      window.removeEventListener('pointercancel', cleanup);
+      splitResizeCleanupRef.current = null;
     };
+    splitResizeCleanupRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointerup', cleanup);
+    window.addEventListener('pointercancel', cleanup);
   };
 
   const handleLinkClick = async (href: string) => {
@@ -1262,6 +1284,7 @@ export const App: React.FC = () => {
 
           {showOutline && (
             <OutlinePane
+              key={activeTab?.id ?? 'empty'}
               headings={headings}
               activeId={activeHeadingId}
               width={settings.outlineWidth}

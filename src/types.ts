@@ -41,9 +41,6 @@ export interface DocTab {
   conflict: boolean;
   saving?: boolean;
   transferring?: boolean;
-  readTop: number;
-  editTop: number;
-  cursor: number;
   generation: number;
 }
 

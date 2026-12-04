@@ -291,7 +291,7 @@ const handlers = {
       } catch {}
     }
     const drafts = await loadAllDrafts();
-    const pending = pendingFiles.splice(0);
+    const pending = [...pendingFiles];
     rendererReady = true;
     return { settings: initialSettings, drafts, pending, platform: process.platform };
   },

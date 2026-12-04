@@ -6,6 +6,7 @@ import { markdown } from '@codemirror/lang-markdown';
 import { syntaxHighlighting, HighlightStyle, bracketMatching } from '@codemirror/language';
 import { tags } from '@lezer/highlight';
 import { Bold, Code, Hash, Heading2, Image as ImageIcon, Italic, Link, List, Strikethrough } from 'lucide-react';
+import { shortcutLabel } from '../lib/platform';
 
 const markdownHighlightStyle = HighlightStyle.define([
   { tag: tags.heading1, fontWeight: '700', fontSize: '1.22em', color: 'var(--md-accent)' },
@@ -373,12 +374,12 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(
 
     const toolbarItems = [
       { label: '标题', icon: Heading2, run: () => viewRef.current && wrapOrToggle(viewRef.current, '## ', '', '标题') },
-      { label: '加粗 (⌘B)', icon: Bold, run: () => viewRef.current && wrapOrToggle(viewRef.current, '**', '**', '加粗文字') },
-      { label: '斜体 (⌘I)', icon: Italic, run: () => viewRef.current && wrapOrToggle(viewRef.current, '*', '*', '斜体文字') },
+      { label: `加粗 (${shortcutLabel('Mod+B')})`, icon: Bold, run: () => viewRef.current && wrapOrToggle(viewRef.current, '**', '**', '加粗文字') },
+      { label: `斜体 (${shortcutLabel('Mod+I')})`, icon: Italic, run: () => viewRef.current && wrapOrToggle(viewRef.current, '*', '*', '斜体文字') },
       { label: '删除线', icon: Strikethrough, run: () => viewRef.current && wrapOrToggle(viewRef.current, '~~', '~~', '删除线') },
       { label: '列表', icon: List, run: () => viewRef.current && wrapOrToggle(viewRef.current, '- ', '', '列表项') },
-      { label: '链接 (⌘K)', icon: Link, run: () => viewRef.current && insertLink(viewRef.current) },
-      { label: '代码块 (⌘⇧K)', icon: Code, run: () => viewRef.current && wrapOrToggle(viewRef.current, '```\n', '\n```', '代码') },
+      { label: `链接 (${shortcutLabel('Mod+K')})`, icon: Link, run: () => viewRef.current && insertLink(viewRef.current) },
+      { label: `代码块 (${shortcutLabel('Mod+Shift+K')})`, icon: Code, run: () => viewRef.current && wrapOrToggle(viewRef.current, '```\n', '\n```', '代码') },
       { label: '插入图片', icon: ImageIcon, run: onInsertImage },
     ];
 
