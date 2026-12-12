@@ -1,7 +1,79 @@
 import { Marked, type Token } from 'marked';
 import DOMPurify from 'dompurify';
-import type { HeadingItem } from '../types';
+import type { FrontMatter, HeadingItem } from '../types';
 
+// ---------------------------------------------------------------------------
+// YAML Front Matter parser
+// ---------------------------------------------------------------------------
+
+/** Lightweight YAML-subset parser: handles string, date, and list values. */
+function parseYamlValue(raw: string): string | string[] {
+  const trimmed = raw.trim();
+  // Inline array: [a, b, c]
+  if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+    return trimmed
+      .slice(1, -1)
+      .split(',')
+      .map((s) => s.trim().replace(/^['"]|['"]$/g, ''))
+      .filter(Boolean);
+  }
+  // Strip surrounding quotes
+  return trimmed.replace(/^['"]|['"]$/g, '');
+}
+
+/** Parse YAML front matter block. Returns null when no front matter is present. */
+export function parseFrontMatter(text: string): FrontMatter | null {
+  const normalized = text.replace(/\r\n/g, '\n');
+  if (!normalized.startsWith('---\n') && !normalized.startsWith('---\r\n')) return null;
+  const end = normalized.indexOf('\n---', 4);
+  if (end < 0) return null;
+  const block = normalized.slice(4, end);
+  const fm: FrontMatter = {};
+  let currentKey: string | null = null;
+  let listItems: string[] = [];
+
+  for (const rawLine of block.split('\n')) {
+    const line = rawLine.trimEnd();
+    // List item continuation
+    if (currentKey && /^\s+-\s+/.test(line)) {
+      listItems.push(line.replace(/^\s+-\s+/, '').replace(/^['"]|['"]$/g, ''));
+      continue;
+    }
+    // Flush pending list
+    if (currentKey && listItems.length > 0) {
+      fm[currentKey] = listItems;
+      listItems = [];
+      currentKey = null;
+    }
+    const colonIdx = line.indexOf(':');
+    if (colonIdx < 1) continue;
+    const key = line.slice(0, colonIdx).trim().toLowerCase();
+    const valueRaw = line.slice(colonIdx + 1).trim();
+    if (!valueRaw) {
+      // Empty value — might be followed by list items
+      currentKey = key;
+    } else {
+      fm[key] = parseYamlValue(valueRaw);
+      currentKey = null;
+    }
+  }
+  if (currentKey && listItems.length > 0) fm[currentKey] = listItems;
+
+  return Object.keys(fm).length > 0 ? fm : null;
+}
+
+/** Return the document text with the front matter block removed. */
+export function stripFrontMatter(text: string): string {
+  const normalized = text.replace(/\r\n/g, '\n');
+  if (!normalized.startsWith('---\n')) return text;
+  const end = normalized.indexOf('\n---', 4);
+  if (end < 0) return text;
+  // Skip the closing --- line and the newline after it
+  const afterClose = normalized.indexOf('\n', end + 4);
+  return afterClose >= 0 ? normalized.slice(afterClose + 1) : '';
+}
+
+// ---------------------------------------------------------------------------
 const mermaidCache = new Map<string, string>();
 let mermaidInstance: typeof import('mermaid').default | null = null;
 let hljsInstance: typeof import('highlight.js/lib/common').default | null = null;
@@ -68,7 +140,7 @@ export function parseMarkdownBlocks(text: string): { blocks: ParsedBlock[]; head
 }
 
 export function extractHeadingsFast(text: string): HeadingItem[] {
-  const { headings } = parseMarkdownBlocks(text);
+  const { headings } = parseMarkdownBlocks(stripFrontMatter(text));
   return headings;
 }
 
@@ -160,6 +232,44 @@ function transformCalloutHtml(html: string): string {
 
 type HeadingTokenWithId = Token & { headingId?: string };
 
+// ---------------------------------------------------------------------------
+// Wiki-style [[link]] inline extension
+
+// ---------------------------------------------------------------------------
+// Wiki-style [[link]] inline extension
+// Syntax: [[TargetDoc]] or [[TargetDoc|Display Text]]
+// ---------------------------------------------------------------------------
+const WIKI_LINK_RE = /^\[\[([^\][\n]+?)(?:\|([^\][\n]*?))?\]\]/;
+
+const wikiLinkExtension: Parameters<InstanceType<typeof Marked>['use']>[0] = {
+  extensions: [
+    {
+      name: 'wikiLink',
+      level: 'inline' as const,
+      start(src: string) {
+        return src.indexOf('[[');
+      },
+      tokenizer(src: string) {
+        const match = WIKI_LINK_RE.exec(src);
+        if (!match) return undefined;
+        return {
+          type: 'wikiLink',
+          raw: match[0],
+          target: match[1].trim(),
+          display: match[2]?.trim() || match[1].trim(),
+          tokens: [],
+        };
+      },
+      renderer(token: Record<string, unknown>) {
+        const safeTarget = escapeHtml(String(token.target || ''));
+        const safeDisplay = escapeHtml(String(token.display || safeTarget));
+        return '<a href="wiki://' + safeTarget + '" class="wiki-link" data-target="' + safeTarget + '">' + safeDisplay + '</a>';
+      },
+    },
+  ],
+};
+
+
 const blockMarked = new Marked({ gfm: true, breaks: false });
 blockMarked.use({
   renderer: {
@@ -195,6 +305,9 @@ blockMarked.use({
     },
   },
 });
+
+// Register the wiki [[link]] extension
+blockMarked.use(wikiLinkExtension);
 
 function renderSingleBlockHtml(token: Token, headingId?: string): string {
   if (headingId) {
@@ -392,7 +505,7 @@ export async function renderMarkdownIncremental(
   renderVersions.set(container, version);
   const isStale = () => renderVersions.get(container) !== version;
 
-  const { blocks, headings } = parseMarkdownBlocks(text);
+  const { blocks, headings } = parseMarkdownBlocks(stripFrontMatter(text));
   const existingByKey = new Map<string, HTMLElement[]>();
   for (const child of container.children) {
     const el = child as HTMLElement;

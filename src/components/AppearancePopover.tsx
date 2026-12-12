@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
-import { Check, X } from 'lucide-react';
-import type { AppSettings } from '../types';
+import { Check, RotateCcw, X } from 'lucide-react';
+import { DEFAULT_SETTINGS, type AppSettings } from '../types';
 import { ACCENT_COLORS, CODE_FONTS, READING_FONTS, SURFACE_THEMES } from '../lib/themes';
 
 interface AppearancePopoverProps {
@@ -8,10 +8,11 @@ interface AppearancePopoverProps {
   dark: boolean;
   settings: AppSettings;
   onUpdate: <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => void;
+  onReset: () => void;
   onClose: () => void;
 }
 
-export const AppearancePopover: React.FC<AppearancePopoverProps> = ({ open, dark, settings, onUpdate, onClose }) => {
+export const AppearancePopover: React.FC<AppearancePopoverProps> = ({ open, dark, settings, onUpdate, onReset, onClose }) => {
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -48,14 +49,26 @@ export const AppearancePopover: React.FC<AppearancePopoverProps> = ({ open, dark
     >
       <div className="flex items-center justify-between">
         <h2 className="text-[13px] font-semibold text-[var(--md-ink)]">外观与排版</h2>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="关闭外观面板"
-          className="inline-flex items-center justify-center w-6 h-6 rounded-md text-[var(--md-muted)] hover:text-[var(--md-ink)] hover:bg-[var(--md-hover)] cursor-pointer transition-colors"
-        >
-          <X className="w-3.5 h-3.5" />
-        </button>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={onReset}
+            aria-label="重置为默认外观"
+            title="重置为默认外观"
+            className="inline-flex items-center gap-1 px-2 h-6 rounded-md text-[11px] text-[var(--md-muted)] hover:text-[var(--md-ink)] hover:bg-[var(--md-hover)] cursor-pointer transition-colors"
+          >
+            <RotateCcw className="w-3 h-3" />
+            <span>重置</span>
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭外观面板"
+            className="inline-flex items-center justify-center w-6 h-6 rounded-md text-[var(--md-muted)] hover:text-[var(--md-ink)] hover:bg-[var(--md-hover)] cursor-pointer transition-colors"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
       </div>
 
       {/* Surface Themes: Miniature Preview Cards (clearly distinguishable in dark & light popovers) */}

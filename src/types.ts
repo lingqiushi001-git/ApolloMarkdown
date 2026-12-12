@@ -1,4 +1,15 @@
 export type ViewMode = 'read' | 'edit' | 'split';
+
+export interface FrontMatter {
+  title?: string;
+  date?: string;
+  tags?: string[];
+  author?: string;
+  description?: string;
+  status?: string;
+  /** Any extra key-value pairs the user adds */
+  [key: string]: string | string[] | undefined;
+}
 export type SurfaceTheme = 'auto' | 'pure' | 'paper' | 'sage' | 'mist' | 'night' | 'midnight';
 export type AccentColor = 'teal' | 'blue' | 'indigo' | 'violet' | 'amber' | 'rose' | 'graphite';
 export type ReadingFont = 'sans' | 'serif' | 'kaiti' | 'hei' | 'rounded' | 'mono';
@@ -107,6 +118,8 @@ export interface AppSettings {
   editorPercent: number;
   exportTheme: boolean;
   recursiveSearch: boolean;
+  /** Relative sub-folder name used when importing images; defaults to 'assets' */
+  imageFolder: string;
   pins: string[];
   recentFolders: string[];
   lastFolder: string;
@@ -138,6 +151,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   editorPercent: 50,
   exportTheme: false,
   recursiveSearch: true,
+  imageFolder: 'assets',
   pins: [],
   recentFolders: [],
   lastFolder: '',

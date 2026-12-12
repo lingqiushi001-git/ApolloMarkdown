@@ -672,7 +672,7 @@ async function transferDocument({
   return saved;
 }
 
-async function importImage(dir, { bytes, name }) {
+async function importImage(dir, { bytes, name }, imageFolder = 'assets') {
   const buffer = Buffer.isBuffer(bytes)
     ? bytes
     : ArrayBuffer.isView(bytes)
@@ -683,13 +683,21 @@ async function importImage(dir, { bytes, name }) {
   if (!['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.avif', '.bmp'].includes(ext)) {
     throw problem('TYPE', '不支持的图片格式');
   }
-  await fs.mkdir(path.join(dir, 'assets'), { recursive: true });
-  if (!within(await fs.realpath(dir), await fs.realpath(path.join(dir, 'assets')))) {
-    throw problem('PERMISSION', 'assets 不能指向其他文件夹');
+  // Sanitize the image sub-folder name: single relative path segment only
+  const safeFolder = String(imageFolder || 'assets')
+    .replace(/\\/g, '/')
+    .split('/')
+    .filter((seg) => seg && seg !== '.' && seg !== '..')
+    .join('/');
+  const folderName = safeFolder || 'assets';
+  const assetsDir = path.join(dir, folderName);
+  await fs.mkdir(assetsDir, { recursive: true });
+  if (!within(await fs.realpath(dir), await fs.realpath(assetsDir)) || path.resolve(assetsDir) === path.resolve(dir)) {
+    throw problem('PERMISSION', '图片目录不能指向其他文件夹');
   }
-  const target = path.join(dir, 'assets', hash(buffer) + ext);
+  const target = path.join(assetsDir, hash(buffer) + ext);
   await writeImageAsset(target, buffer);
-  return 'assets/' + path.basename(target);
+  return folderName + '/' + path.basename(target);
 }
 
 module.exports = {

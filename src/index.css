@@ -613,6 +613,29 @@ body,
   outline: none !important;
 }
 
+/* Wiki [[Link]] styles */
+article .wiki-link {
+  color: var(--md-accent);
+  text-decoration: none;
+  border-bottom: 1px solid color-mix(in srgb, var(--md-accent) 40%, transparent);
+  transition: border-color 0.15s, opacity 0.15s;
+  cursor: pointer;
+}
+article .wiki-link:hover {
+  border-bottom-color: var(--md-accent);
+  opacity: 0.8;
+}
+article .wiki-link::before {
+  content: '[[';
+  opacity: 0.35;
+  font-size: 0.8em;
+}
+article .wiki-link::after {
+  content: ']]';
+  opacity: 0.35;
+  font-size: 0.8em;
+}
+
 /* Popover entrance animation */
 @keyframes popIn {
   from {

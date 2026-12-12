@@ -1,7 +1,7 @@
-import React, { useEffect, useImperativeHandle, useRef, useState, forwardRef } from 'react';
+import React, { useEffect, useImperativeHandle, useMemo, useRef, useState, forwardRef } from 'react';
 import { FilePlus2, FileText, FolderOpen } from 'lucide-react';
-import type { DocTab, FlatFileEntry, HeadingItem } from '../types';
-import { applySearchHighlights, renderMarkdownIncremental } from '../lib/markdown';
+import type { DocTab, FlatFileEntry, FrontMatter, HeadingItem } from '../types';
+import { applySearchHighlights, parseFrontMatter, renderMarkdownIncremental } from '../lib/markdown';
 import type { LightboxPayload } from './LightboxModal';
 import { shortcutLabel } from '../lib/platform';
 
@@ -69,6 +69,12 @@ export const ReaderPane = forwardRef<ReaderHandle, ReaderPaneProps>(
     const suppressScrollRef = useRef(false);
     const timerRef = useRef<number | null>(null);
     const [progress, setProgress] = useState(0);
+
+    const frontMatter = useMemo<FrontMatter | null>(
+      () => (tab ? parseFrontMatter(tab.text) : null),
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      [tab?.id, tab?.text]
+    );
 
     // Reset progress when switching tabs
     useEffect(() => {
@@ -340,6 +346,53 @@ export const ReaderPane = forwardRef<ReaderHandle, ReaderPaneProps>(
             className={`prose ${adaptiveWidth ? 'adaptive-width' : ''}`}
             style={{ paddingBottom: 0, paddingTop: adaptiveWidth ? '24px' : '32px' }}
           >
+            {/* Front matter metadata card */}
+            {frontMatter && (
+              <div className="mb-4 px-3.5 py-2.5 rounded-[10px] border border-[var(--md-line)] bg-[var(--md-elevated)] text-[12px] text-[var(--md-secondary)] space-y-1 select-none">
+                {frontMatter.title && (
+                  <div className="font-semibold text-[13.5px] text-[var(--md-ink)] leading-snug">
+                    {frontMatter.title}
+                  </div>
+                )}
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  {frontMatter.author && (
+                    <span className="flex items-center gap-1">
+                      <span className="opacity-50">作者</span>
+                      <span className="text-[var(--md-ink)]">{frontMatter.author}</span>
+                    </span>
+                  )}
+                  {frontMatter.date && (
+                    <span className="flex items-center gap-1">
+                      <span className="opacity-50">日期</span>
+                      <span className="font-mono tabular-nums">{String(frontMatter.date)}</span>
+                    </span>
+                  )}
+                  {frontMatter.status && (
+                    <span className="px-1.5 py-px rounded-md text-[11px] font-medium border border-[var(--md-accent)] text-[var(--md-accent)] bg-[var(--md-tint)]">
+                      {String(frontMatter.status)}
+                    </span>
+                  )}
+                </div>
+                {frontMatter.description && (
+                  <div className="text-[11.5px] text-[var(--md-secondary)] leading-relaxed">
+                    {String(frontMatter.description)}
+                  </div>
+                )}
+                {Array.isArray(frontMatter.tags) && frontMatter.tags.length > 0 && (
+                  <div className="flex flex-wrap gap-1 pt-0.5">
+                    {frontMatter.tags.map((tag) => (
+                      <span
+                        key={tag}
+                        className="px-1.5 py-px rounded-md text-[11px] bg-[var(--md-hover)] text-[var(--md-secondary)]"
+                      >
+                        #{tag}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="text-[11.5px] font-mono text-[var(--md-muted)] mb-2.5 flex items-center gap-2.5 select-none">
               <span>{eyebrowFolder}</span>
               <span className="opacity-45">·</span>

@@ -480,6 +480,73 @@ const handlers = {
     return target;
   },
 
+  /**
+   * Resolve a [[WikiLink]] target name to an absolute file path.
+   * Search order:
+   *   1. Exact filename match (with or without .md extension) in the current workspace
+   *   2. Case-insensitive match
+   * Returns null when nothing is found.
+   */
+  async resolveWikiLink({ target, folder, source }) {
+    if (!target || typeof target !== 'string') return null;
+    // Normalize: strip leading/trailing whitespace, add .md if no extension
+    const name = target.trim();
+    const withExt = /\.(md|markdown)$/i.test(name) ? name : name + '.md';
+
+    // Build search roots: source file's directory first, then workspace folder
+    const searchRoots = [];
+    if (source && typeof source === 'string') {
+      try {
+        const srcDir = path.dirname(await fs.realpath(source));
+        searchRoots.push(srcDir);
+      } catch {}
+    }
+    if (folder && typeof folder === 'string') {
+      try {
+        const realFolder = await fs.realpath(folder);
+        if (!searchRoots.includes(realFolder)) searchRoots.push(realFolder);
+      } catch {}
+    }
+    if (searchRoots.length === 0) return null;
+
+    // Recursive file search helper
+    async function findInDir(dir) {
+      let entries;
+      try {
+        entries = await fs.readdir(dir, { withFileTypes: true });
+      } catch {
+        return null;
+      }
+      // Check files in this directory first (exact, then case-insensitive)
+      const files_in_dir = entries.filter((e) => e.isFile());
+      const exact = files_in_dir.find((e) => e.name === withExt);
+      if (exact) return path.join(dir, exact.name);
+      const ci = files_in_dir.find((e) => e.name.toLowerCase() === withExt.toLowerCase());
+      if (ci) return path.join(dir, ci.name);
+      // Recurse into subdirectories
+      for (const entry of entries) {
+        if (entry.isDirectory() && !entry.name.startsWith('.')) {
+          const found = await findInDir(path.join(dir, entry.name));
+          if (found) return found;
+        }
+      }
+      return null;
+    }
+
+    for (const root of searchRoots) {
+      const found = await findInDir(root);
+      if (found) {
+        // Authorize the resolved path before returning it
+        try {
+          return await allowed(found);
+        } catch {
+          return null;
+        }
+      }
+    }
+    return null;
+  },
+
   async open({ path: p }) {
     return openDocument(p);
   },
@@ -565,7 +632,10 @@ const handlers = {
       folder = draftFolder(arg.id);
       await fs.mkdir(folder, { recursive: true });
     }
-    return files.importImage(folder, arg);
+    const imageFolder = typeof settings.imageFolder === 'string' && settings.imageFolder.trim()
+      ? settings.imageFolder.trim()
+      : 'assets';
+    return files.importImage(folder, arg, imageFolder);
   },
 
   async pickImage() {

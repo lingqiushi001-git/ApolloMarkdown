@@ -1068,6 +1068,19 @@ export const App: React.FC = () => {
     try {
       if (/^https?:/i.test(href)) {
         await ipc('external', { url: href });
+      } else if (href.startsWith('wiki://')) {
+        // [[WikiLink]] — resolve against current workspace
+        const target = decodeURIComponent(href.slice(7));
+        const resolved = await ipc<string | null>('resolveWikiLink', {
+          target,
+          folder: workspaceRef.current,
+          source: activeTab?.path || null,
+        });
+        if (resolved) {
+          await openFileByPath(resolved);
+        } else {
+          showToast(`找不到文档「${target}」，请检查名称或确认文件存在。`, true);
+        }
       } else if (activeTab?.path && /\.(md|markdown)(?:#|$)/i.test(href)) {
         const resolved = await ipc<string>('resolveLink', { source: activeTab.path, href });
         await openFileByPath(resolved);
@@ -1320,6 +1333,18 @@ export const App: React.FC = () => {
         dark={dark}
         settings={settings}
         onUpdate={updateSetting}
+        onReset={() => {
+          const D = DEFAULT_SETTINGS;
+          const appearanceKeys = ['theme', 'accent', 'font', 'codeFont', 'size', 'editorSize', 'leading', 'spacing', 'margin', 'width', 'widthMode'] as const;
+          const next = { ...settingsRef.current };
+          for (const k of appearanceKeys) {
+            (next as Record<string, unknown>)[k] = D[k];
+          }
+          settingsRef.current = next;
+          setSettings(next);
+          persistSettings(next);
+          showToast('外观已恢复为默认设置');
+        }}
         onClose={() => setAppearanceOpen(false)}
       />
 
@@ -1337,9 +1362,14 @@ export const App: React.FC = () => {
           if (mode === 'edit') editorRef.current?.goLine(line);
           else readerRef.current?.scrollToLine(line);
         }}
-        onJumpGlobalMatch={async (filePath, line) => {
+        onJumpGlobalMatch={async (filePath, line, matchQuery) => {
           await openFileByPath(filePath);
-          if (line) setTimeout(() => readerRef.current?.scrollToLine(line), 140);
+          // Switch panel to local scope and activate highlight for the matched term
+          if (matchQuery) {
+            setSearchScope('local');
+            setSearchQuery(matchQuery);
+          }
+          if (line) setTimeout(() => readerRef.current?.scrollToLine(line), 160);
         }}
         onClose={() => setSearchOpen(false)}
       />

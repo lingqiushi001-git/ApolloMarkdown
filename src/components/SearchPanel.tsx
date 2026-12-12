@@ -3,6 +3,22 @@ import { Search, X } from 'lucide-react';
 import type { DocTab, SearchMatch } from '../types';
 import { ipc } from '../lib/desktop';
 
+/** Render snippet with the query term highlighted */
+function SnippetHighlight({ text, query }: { text: string; query: string }) {
+  if (!query) return <span>{text}</span>;
+  const lq = query.toLocaleLowerCase();
+  const lt = text.toLocaleLowerCase();
+  const idx = lt.indexOf(lq);
+  if (idx < 0) return <span>{text}</span>;
+  return (
+    <>
+      {text.slice(0, idx)}
+      <mark className="bg-[var(--md-accent)] text-white rounded-[2px] px-px not-italic">{text.slice(idx, idx + query.length)}</mark>
+      {text.slice(idx + query.length)}
+    </>
+  );
+}
+
 interface SearchPanelProps {
   open: boolean;
   scope: 'local' | 'global';
@@ -14,7 +30,7 @@ interface SearchPanelProps {
   onQueryChange: (q: string) => void;
   onRecursiveChange: (recursive: boolean) => void;
   onJumpLocalLine: (line: number) => void;
-  onJumpGlobalMatch: (filePath: string, line?: number) => void;
+  onJumpGlobalMatch: (filePath: string, line?: number, query?: string) => void;
   onClose: () => void;
 }
 
@@ -167,7 +183,9 @@ export const SearchPanel: React.FC<SearchPanelProps> = ({
                   className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-[var(--md-tint)] cursor-pointer transition-colors"
                 >
                   <div className="text-[11px] font-medium text-[var(--md-accent)]">第 {m.line} 行</div>
-                  <div className="text-[12px] text-[var(--md-ink)] truncate">{m.snippet}</div>
+                  <div className="text-[12px] text-[var(--md-ink)] truncate">
+                    <SnippetHighlight text={m.snippet} query={query.trim()} />
+                  </div>
                 </button>
               ))}
             </>
@@ -183,13 +201,15 @@ export const SearchPanel: React.FC<SearchPanelProps> = ({
             <button
               key={`${m.path}-${m.index}-${i}`}
               type="button"
-              onClick={() => onJumpGlobalMatch(m.path, m.line)}
+              onClick={() => onJumpGlobalMatch(m.path, m.line, query.trim())}
               className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-[var(--md-tint)] cursor-pointer transition-colors"
             >
               <div className="text-[11.5px] font-medium text-[var(--md-accent)] truncate">
                 {m.name} {m.line ? `· 第 ${m.line} 行` : ''}
               </div>
-              <div className="text-[11.5px] text-[var(--md-muted)] truncate">{m.error || m.snippet}</div>
+              <div className="text-[11.5px] text-[var(--md-muted)] truncate">
+                {m.error ? m.error : <SnippetHighlight text={m.snippet || ''} query={query.trim()} />}
+              </div>
             </button>
           ))
         )}

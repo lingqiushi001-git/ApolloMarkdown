@@ -102,6 +102,46 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
               <option value="true">保持当前背景主题</option>
             </select>
           </div>
+
+          <div className="border-t border-[var(--md-line)]" />
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <div>
+                <span className="text-[var(--md-ink)]">图片存放子目录</span>
+                <div className="text-[11.5px] text-[var(--md-muted)] mt-0.5">
+                  粘贴或拖入的图片保存至文档同级目录下的此子目录
+                </div>
+              </div>
+              <select
+                value={['assets', 'images', '.assets'].includes(settings.imageFolder) ? settings.imageFolder : '__custom__'}
+                onChange={(e) => {
+                  if (e.target.value !== '__custom__') onUpdate('imageFolder', e.target.value);
+                }}
+                className="h-8 px-2.5 rounded-lg border border-[var(--md-line)] bg-[var(--md-bg)] text-[var(--md-ink)]"
+              >
+                <option value="assets">assets/（默认）</option>
+                <option value="images">images/</option>
+                <option value=".assets">.assets/（隐藏）</option>
+                {!['assets', 'images', '.assets'].includes(settings.imageFolder) && (
+                  <option value="__custom__">{settings.imageFolder}/（自定义）</option>
+                )}
+              </select>
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={settings.imageFolder}
+                placeholder="assets"
+                onChange={(e) => {
+                  const v = e.target.value.replace(/[/\\:*?"<>|]/g, '').slice(0, 64) || 'assets';
+                  onUpdate('imageFolder', v);
+                }}
+                className="flex-1 h-8 px-2.5 rounded-lg border border-[var(--md-line)] bg-[var(--md-bg)] text-[var(--md-ink)] text-[12.5px] font-mono focus:outline-none focus:border-[var(--md-accent)]"
+              />
+              <span className="text-[12px] text-[var(--md-muted)] shrink-0">/ 相对于文档目录</span>
+            </div>
+          </div>
         </div>
 
         <div className="pt-2 flex justify-end">
