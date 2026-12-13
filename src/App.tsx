@@ -103,6 +103,7 @@ export const App: React.FC = () => {
   const autoSaveTimersRef = useRef<Map<string, number>>(new Map());
   const closingRef = useRef(false);
   const externalCheckGenRef = useRef(0);
+  const lastExternalCheckRef = useRef(0);
   const lastBgErrorRef = useRef(0);
   const splitResizeCleanupRef = useRef<(() => void) | null>(null);
 
@@ -534,12 +535,18 @@ export const App: React.FC = () => {
     [notifyBackgroundError, saveTab]
   );
 
-  // Concurrent mtime-first conflict check with latest-generation guard
-  const checkExternalChanges = useCallback(async () => {
-    const gen = ++externalCheckGenRef.current;
-    const snapshot = [...tabsRef.current];
-    await Promise.allSettled(snapshot.map((tab) => checkSingleTabExternalChange(tab, gen)));
-  }, [checkSingleTabExternalChange]);
+  // Concurrent mtime-first conflict check with latest-generation guard and focus throttle
+  const checkExternalChanges = useCallback(
+    async (force = false) => {
+      const now = Date.now();
+      if (!force && now - lastExternalCheckRef.current < 2500) return;
+      lastExternalCheckRef.current = now;
+      const gen = ++externalCheckGenRef.current;
+      const snapshot = [...tabsRef.current];
+      await Promise.allSettled(snapshot.map((tab) => checkSingleTabExternalChange(tab, gen)));
+    },
+    [checkSingleTabExternalChange]
+  );
 
   const reloadActiveTab = useCallback(async () => {
     const tab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
@@ -853,7 +860,7 @@ export const App: React.FC = () => {
         openDocPayload(ev.doc);
       } else if (ev.type === 'changed') {
         if (workspaceRef.current) refreshWorkspace(workspaceRef.current);
-        checkExternalChanges();
+        checkExternalChanges(true);
       } else if (ev.type === 'close-request') {
         if (closingRef.current) return;
         closingRef.current = true;
@@ -962,7 +969,7 @@ export const App: React.FC = () => {
       }
     });
 
-    const onFocus = () => checkExternalChanges();
+    const onFocus = () => checkExternalChanges(false);
     window.addEventListener('focus', onFocus);
     return () => {
       unsub();

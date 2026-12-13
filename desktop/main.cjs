@@ -480,6 +480,8 @@ const handlers = {
     return target;
   },
 
+const WIKI_SKIP_DIRS = new Set(['node_modules', '.git', '.svn', '.hg', '.idea', '.vscode', 'dist', 'build', 'release', 'assets']);
+
   /**
    * Resolve a [[WikiLink]] target name to an absolute file path.
    * Search order:
@@ -489,28 +491,36 @@ const handlers = {
    */
   async resolveWikiLink({ target, folder, source }) {
     if (!target || typeof target !== 'string') return null;
-    // Normalize: strip leading/trailing whitespace, add .md if no extension
     const name = target.trim();
+    if (!name || name.includes('\0') || /[/\\]/.test(name) || name === '.' || name.includes('..')) {
+      return null;
+    }
     const withExt = /\.(md|markdown)$/i.test(name) ? name : name + '.md';
 
-    // Build search roots: source file's directory first, then workspace folder
+    // Build authorized search roots: source file's directory first, then workspace folder
     const searchRoots = [];
     if (source && typeof source === 'string') {
       try {
-        const srcDir = path.dirname(await fs.realpath(source));
-        searchRoots.push(srcDir);
+        const realSource = await allowed(source, { exact: true });
+        const srcDir = path.dirname(realSource);
+        if ([...roots].some((r) => within(r, srcDir))) {
+          searchRoots.push(srcDir);
+        }
       } catch {}
     }
     if (folder && typeof folder === 'string') {
       try {
-        const realFolder = await fs.realpath(folder);
-        if (!searchRoots.includes(realFolder)) searchRoots.push(realFolder);
+        const realFolder = await allowed(folder);
+        if ((await fs.stat(realFolder)).isDirectory() && !searchRoots.includes(realFolder)) {
+          searchRoots.push(realFolder);
+        }
       } catch {}
     }
     if (searchRoots.length === 0) return null;
 
-    // Recursive file search helper
-    async function findInDir(dir) {
+    // Bounded recursive file search helper (max depth 5, skips hidden & vendor dirs)
+    async function findInDir(dir, depth = 0) {
+      if (depth > 5) return null;
       let entries;
       try {
         entries = await fs.readdir(dir, { withFileTypes: true });
@@ -518,15 +528,16 @@ const handlers = {
         return null;
       }
       // Check files in this directory first (exact, then case-insensitive)
-      const files_in_dir = entries.filter((e) => e.isFile());
-      const exact = files_in_dir.find((e) => e.name === withExt);
+      const filesInDir = entries.filter((e) => e.isFile());
+      const exact = filesInDir.find((e) => e.name === withExt);
       if (exact) return path.join(dir, exact.name);
-      const ci = files_in_dir.find((e) => e.name.toLowerCase() === withExt.toLowerCase());
+      const ci = filesInDir.find((e) => e.name.toLowerCase() === withExt.toLowerCase());
       if (ci) return path.join(dir, ci.name);
-      // Recurse into subdirectories
+      if (depth >= 5) return null;
+      // Recurse into authorized subdirectories
       for (const entry of entries) {
-        if (entry.isDirectory() && !entry.name.startsWith('.')) {
-          const found = await findInDir(path.join(dir, entry.name));
+        if (entry.isDirectory() && !entry.name.startsWith('.') && !WIKI_SKIP_DIRS.has(entry.name)) {
+          const found = await findInDir(path.join(dir, entry.name), depth + 1);
           if (found) return found;
         }
       }
@@ -536,7 +547,6 @@ const handlers = {
     for (const root of searchRoots) {
       const found = await findInDir(root);
       if (found) {
-        // Authorize the resolved path before returning it
         try {
           return await allowed(found);
         } catch {
@@ -606,6 +616,7 @@ const handlers = {
         move: !!arg.move,
         recoveryCopy: unavailable,
         fixedSourceBase: true,
+        imageFolder: settings.imageFolder,
       })
     );
     known.add(result.path);

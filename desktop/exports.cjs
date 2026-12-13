@@ -1,9 +1,9 @@
 const {Document,Packer,Paragraph,TextRun,HeadingLevel,Table,TableRow,TableCell,ImageRun,ExternalHyperlink,WidthType,BorderStyle,ShadingType,AlignmentType}=require('docx');
 async function makeWord(blocks){
+ const wordCodeFont=process.platform==='win32'?'Consolas':'SF Mono';
+ const wordBodyFont=process.platform==='win32'?'Microsoft YaHei':'PingFang SC';
  const runs=values=>(values||[]).flatMap(run=>{
   if(run.image){const match=/^data:image\/(png|jpeg|gif|bmp);base64,(.+)$/s.exec(run.image);if(!match)return [new TextRun('[图片：该格式请使用 HTML 或 PDF 导出]')];const scale=Math.min(1,580/Math.max(1,run.width),650/Math.max(1,run.height));return [new ImageRun({type:match[1]==='jpeg'?'jpg':match[1],data:Buffer.from(match[2],'base64'),transformation:{width:Math.max(1,Math.round(run.width*scale)),height:Math.max(1,Math.round(run.height*scale))}})]}
-  const wordCodeFont=process.platform==='win32'?'Consolas':'SF Mono';
-  const wordBodyFont=process.platform==='win32'?'Microsoft YaHei':'PingFang SC';
   const children=String(run.text||'').split(/\r?\n/).map((text,index)=>new TextRun({text,bold:!!run.bold,italics:!!run.italics,strike:!!run.strike,...(index?{break:1}:{}),...(run.code?{font:wordCodeFont,shading:{type:ShadingType.CLEAR,fill:'F5F6F7'}}:{})}));return run.link&&/^https?:/i.test(run.link)?[new ExternalHyperlink({link:run.link,children})]:children;
  });
  const cellAlignment=align=>align==='center'?AlignmentType.CENTER:align==='right'?AlignmentType.RIGHT:undefined;

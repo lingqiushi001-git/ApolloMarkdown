@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { extractHeadingsFast, parseMarkdownBlocks, toggleTaskCheckboxInMarkdown } from '../src/lib/markdown';
+import {
+  extractHeadingsFast,
+  parseFrontMatter,
+  parseMarkdownBlocks,
+  stripFrontMatter,
+  toggleTaskCheckboxInMarkdown,
+} from '../src/lib/markdown';
 import { isMacPlatform, shortcutLabel } from '../src/lib/platform';
 
 describe('src/lib/markdown', () => {
@@ -34,6 +40,80 @@ describe('src/lib/markdown', () => {
 
     const toggled1 = toggleTaskCheckboxInMarkdown(toggled0, 1);
     expect(toggled1).toContain('- [ ] real second');
+  });
+
+  it('respects fence length and info strings when toggling task checkboxes', () => {
+    const md = [
+      '````md',
+      '- [ ] inside 4-tick fence',
+      '```',
+      '- [ ] still inside 4-tick fence',
+      '```ts',
+      '- [ ] still inside after info string',
+      '````',
+      '- [ ] outside target',
+    ].join('\n');
+
+    const toggled = toggleTaskCheckboxInMarkdown(md, 0);
+    expect(toggled).toContain('- [ ] inside 4-tick fence');
+    expect(toggled).toContain('- [ ] still inside 4-tick fence');
+    expect(toggled).toContain('- [ ] still inside after info string');
+    expect(toggled).toContain('- [x] outside target');
+  });
+
+  it('parses and strips valid YAML front matter while ignoring invalid blocks', () => {
+    const crlfWithBom =
+      '\uFEFF---\r\ntitle: "Audit Report"\r\ndate: 2026-12-13\r\ntags: [md, \'electron\']\r\nauthors:\r\n  - "Alice"\r\n  - Bob\r\n---\r\n# Intro\r\nBody';
+
+    expect(parseFrontMatter(crlfWithBom)).toEqual({
+      title: 'Audit Report',
+      date: '2026-12-13',
+      tags: ['md', 'electron'],
+      authors: ['Alice', 'Bob'],
+    });
+    expect(stripFrontMatter(crlfWithBom)).toBe('# Intro\nBody');
+
+    const tightClose = '---\ntitle: Tight\n---tight\n# Heading';
+    expect(parseFrontMatter(tightClose)).toBeNull();
+    expect(stripFrontMatter(tightClose)).toBe(tightClose);
+
+    const horizontalRules = '---\nJust text without keys\n\n---\n# Heading';
+    expect(parseFrontMatter(horizontalRules)).toBeNull();
+    expect(stripFrontMatter(horizontalRules)).toBe(horizontalRules);
+  });
+
+  it('preserves 1-based raw document line numbers for headings after front matter', () => {
+    const md = [
+      '---',
+      'title: Doc',
+      'status: draft',
+      '---',
+      '# Heading on Line 5',
+      '',
+      '## Sub on Line 7',
+    ].join('\n');
+
+    expect(extractHeadingsFast(md)).toEqual([
+      { id: 'heading-0', text: 'Heading on Line 5', level: 1, line: 5 },
+      { id: 'heading-1', text: 'Sub on Line 7', level: 2, line: 7 },
+    ]);
+
+    const body = stripFrontMatter(md);
+    const { blocks } = parseMarkdownBlocks(body, 4);
+    expect(blocks[0].line).toBe(5);
+    expect(blocks[1].line).toBe(7);
+  });
+
+  it('tokenizes inline [[WikiLink]] syntax with and without display aliases', () => {
+    const md = 'See [[TargetDoc]] and [[Other Doc|Custom Alias]].';
+    const { blocks } = parseMarkdownBlocks(md);
+    const para = blocks[0].token as { tokens?: Array<{ type: string; target?: string; display?: string }> };
+    const wikiTokens = (para.tokens || []).filter((t) => t.type === 'wikiLink');
+
+    expect(wikiTokens).toEqual([
+      expect.objectContaining({ type: 'wikiLink', target: 'TargetDoc', display: 'TargetDoc' }),
+      expect.objectContaining({ type: 'wikiLink', target: 'Other Doc', display: 'Custom Alias' }),
+    ]);
   });
 });
 

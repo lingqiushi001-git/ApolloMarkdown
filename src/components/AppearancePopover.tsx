@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { Check, RotateCcw, X } from 'lucide-react';
-import { DEFAULT_SETTINGS, type AppSettings } from '../types';
+import type { AppSettings } from '../types';
 import { ACCENT_COLORS, CODE_FONTS, READING_FONTS, SURFACE_THEMES } from '../lib/themes';
 
 interface AppearancePopoverProps {

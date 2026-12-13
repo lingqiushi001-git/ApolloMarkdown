@@ -577,6 +577,22 @@ async function writeImageAsset(target, bytes) {
   }
 }
 
+function sanitizeImageFolder(imageFolder = 'assets') {
+  const candidate = typeof imageFolder === 'string' ? imageFolder.trim() : '';
+  if (
+    !candidate ||
+    candidate === '.' ||
+    candidate === '..' ||
+    candidate.length > 64 ||
+    /[/\\<>:"|?*\x00-\x1f]/.test(candidate) ||
+    /[. ]$/.test(candidate) ||
+    /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(candidate)
+  ) {
+    return 'assets';
+  }
+  return candidate;
+}
+
 async function transferDocument({
   path: file,
   text,
@@ -589,6 +605,7 @@ async function transferDocument({
   allowedImageRoots,
   recoveryCopy = false,
   fixedSourceBase = false,
+  imageFolder = 'assets',
 }) {
   name = validName(name);
   const dest = await fs.realpath(destination);
@@ -620,9 +637,10 @@ async function transferDocument({
     await checkRevision(file, revision);
     await checkSource();
   }
+  const folderName = sanitizeImageFolder(imageFolder);
   const images = await collectImages(file, text, allowedImageRoots, fixedSourceBase || recoveryCopy);
   let rewritten = text;
-  for (const image of images) image.replacement = 'assets/' + hash(image.bytes) + image.ext;
+  for (const image of images) image.replacement = folderName + '/' + hash(image.bytes) + image.ext;
   for (const image of [...images].sort((a, b) => b.start - a.start)) {
     rewritten = rewritten.slice(0, image.start) + image.replacement + rewritten.slice(image.end);
   }
@@ -631,9 +649,10 @@ async function transferDocument({
     throw problem('SIZE', '转移后的文档超过 50 MB，请减少内容后重试；尚未写入目标文档或图片。');
   }
   if (images.length) {
-    await fs.mkdir(path.join(dest, 'assets'), { recursive: true });
-    if (!within(dest, await fs.realpath(path.join(dest, 'assets')))) {
-      throw problem('PERMISSION', '目标 assets 是指向其他目录的符号链接，请更换目标文件夹');
+    const destAssets = path.join(dest, folderName);
+    await fs.mkdir(destAssets, { recursive: true });
+    if (!within(dest, await fs.realpath(destAssets))) {
+      throw problem('PERMISSION', `目标 ${folderName} 是指向其他目录的符号链接，请更换目标文件夹`);
     }
   }
   for (const image of images) await writeImageAsset(path.join(dest, image.replacement), image.bytes);
@@ -684,12 +703,7 @@ async function importImage(dir, { bytes, name }, imageFolder = 'assets') {
     throw problem('TYPE', '不支持的图片格式');
   }
   // Sanitize the image sub-folder name: single relative path segment only
-  const safeFolder = String(imageFolder || 'assets')
-    .replace(/\\/g, '/')
-    .split('/')
-    .filter((seg) => seg && seg !== '.' && seg !== '..')
-    .join('/');
-  const folderName = safeFolder || 'assets';
+  const folderName = sanitizeImageFolder(imageFolder);
   const assetsDir = path.join(dir, folderName);
   await fs.mkdir(assetsDir, { recursive: true });
   if (!within(await fs.realpath(dir), await fs.realpath(assetsDir)) || path.resolve(assetsDir) === path.resolve(dir)) {
@@ -715,6 +729,7 @@ module.exports = {
   prepareExportTarget,
   writeExport,
   importImage,
+  sanitizeImageFolder,
   imageReferences,
   resolveImage,
   validName,

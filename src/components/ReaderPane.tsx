@@ -68,6 +68,8 @@ export const ReaderPane = forwardRef<ReaderHandle, ReaderPaneProps>(
     const proseRef = useRef<HTMLElement>(null);
     const suppressScrollRef = useRef(false);
     const timerRef = useRef<number | null>(null);
+    const localSearchQueryRef = useRef(localSearchQuery);
+    localSearchQueryRef.current = localSearchQuery;
     const [progress, setProgress] = useState(0);
 
     const frontMatter = useMemo<FrontMatter | null>(
@@ -104,8 +106,8 @@ export const ReaderPane = forwardRef<ReaderHandle, ReaderPaneProps>(
         if (headings.length > 0 && (scrollRef.current?.scrollTop || 0) < 24) {
           onActiveHeadingChange(headings[0].id);
         }
-        if (localSearchQuery) {
-          applySearchHighlights(proseRef.current, localSearchQuery);
+        if (localSearchQueryRef.current) {
+          applySearchHighlights(proseRef.current, localSearchQueryRef.current);
         }
       }, delay);
 
@@ -117,10 +119,11 @@ export const ReaderPane = forwardRef<ReaderHandle, ReaderPaneProps>(
     }, [tab?.id, tab?.text, tab?.path, dark]);
 
     // Apply search highlights independently
+    const hasTab = Boolean(tab);
     useEffect(() => {
-      if (!proseRef.current || !tab) return;
+      if (!proseRef.current || !hasTab) return;
       applySearchHighlights(proseRef.current, localSearchQuery);
-    }, [localSearchQuery, tab?.id]);
+    }, [localSearchQuery, hasTab]);
 
     // ScrollSpy + 2px Reading Progress Bar + scroll-sync reporting
     useEffect(() => {
@@ -242,11 +245,17 @@ export const ReaderPane = forwardRef<ReaderHandle, ReaderPaneProps>(
       const a = target.closest('a');
       if (!a) return;
       e.preventDefault();
+      if (a.classList.contains('wiki-link') && a.dataset.target) {
+        onLinkClick('wiki://' + encodeURIComponent(a.dataset.target));
+        return;
+      }
       const href = a.getAttribute('href') || '';
       if (href.startsWith('#') && proseRef.current) {
         const id = decodeURIComponent(href.slice(1));
-        const anchorTarget = proseRef.current.querySelector(`#${CSS.escape(id)}`);
-        anchorTarget?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        if (id) {
+          const anchorTarget = proseRef.current.querySelector(`#${CSS.escape(id)}`);
+          anchorTarget?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
         return;
       }
       onLinkClick(href);

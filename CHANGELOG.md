@@ -2,6 +2,26 @@
 
 All notable changes to **ApolloMarkdown** will be documented in this file.
 
+## [2.2.3] - 2026-12-13
+
+### 新特性完善、关键缺陷修复与测试补齐
+
+#### 新特性交付
+- **YAML Front Matter 信息卡**：阅读区自动解析并渲染 `title`、`author`、`date`、`status`、`description`、`tags` 头部元信息卡片，并自动剥离正文中的 Front Matter 块。
+- **搜索片段高亮与跳转联动**：全局工作区搜索结果片段直接高亮关键词；点击结果跳转后自动切至当前文档搜索并高亮正文匹配项。
+- **外观面板一键重置与自定义图片目录**：外观面板新增「重置」恢复默认排版与主题；偏好设置支持自定义图片保存子目录（默认 `assets/`，可选 `images/`、`.assets/` 或自定义名称）。
+- **Wiki 双向链接（`[[WikiLink]]`）**：支持 `[[DocName]]` 与 `[[DocName|Alias]]` 语法，按同目录优先、工作区递归兜底解析打开。
+
+#### 关键修复与安全加固
+- **修复 Word（`.docx`）导出崩溃**：修正 `desktop/exports.cjs` 中 `wordBodyFont` 作用域错误导致的 `ReferenceError`。
+- **修复 `[[WikiLink]]` 阅读态点击失效**：改用 `href="#"` + `data-target` 与 `ReaderPane` 点击优先分流，避免 `DOMPurify` 剥离自定义协议导致链接无法响应。
+- **修正 Front Matter 文档行号偏移**：为 `parseMarkdownBlocks` 增加 Front Matter 行数偏移计算，保证大纲跳转、对照分屏双向滚动联动与搜索跳转行号与源码一致；并收紧 `---` 结束符行边界校验。
+- **加固 `resolveWikiLink` 与图片目录校验**：`resolveWikiLink` 补充前置路径授权检查、路径分隔符/`..` 拦截、最大 5 层递归深度限制及 `node_modules`/`.git`/`assets` 等目录跳过；`files.cjs` 抽离 `sanitizeImageFolder` 并同步应用到 `transferDocument`。
+- **清理 Lint 门禁与性能优化**：移除 `AppearancePopover.tsx` 未使用导入；优化 `ReaderPane.tsx` 搜索高亮 `useEffect` 依赖避免破坏防抖；修复 `toggleTaskCheckboxInMarkdown` 代码围栏闭合长度校验；为窗口聚焦外部变更检测增加 2.5 秒节流；将 `mermaidCache` 升级为原生 `Map` LRU 淘汰。
+- **测试覆盖扩展**：新增 `tests/exports.test.ts`，并扩展 `tests/markdown.test.ts` 与 `tests/files.test.ts`（涵盖 `makeWord`、Front Matter 解析/行号、围栏长度、`[[WikiLink]]` 分词及 `imageFolder` 安全清洗）。
+
+---
+
 ## [2.2.2] - 2026-12-04
 
 ### 专项复核问题清零与工程化基建

@@ -110,4 +110,24 @@ describe('desktop/files.cjs', () => {
     const treeRes = await files.listTree(dir);
     expect(treeRes.flatFiles.map((f: { relPath: string }) => f.relPath)).toEqual(['notes/beta.md']);
   });
+
+  it('supports custom imageFolder presets and sanitizes unsafe folder names to assets', async () => {
+    const dir = await makeTempDir();
+    const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 5, 6, 7, 8]);
+
+    const custom = await files.importImage(dir, { name: 'a.png', bytes: pngBytes }, 'images');
+    expect(custom).toMatch(/^images\/[a-f0-9]{64}\.png$/);
+    await expect(fs.access(path.join(dir, custom))).resolves.toBeUndefined();
+
+    const hidden = await files.importImage(dir, { name: 'b.png', bytes: pngBytes }, '.assets');
+    expect(hidden).toMatch(/^\.assets\/[a-f0-9]{64}\.png$/);
+    await expect(fs.access(path.join(dir, hidden))).resolves.toBeUndefined();
+
+    for (const unsafe of ['../escape', 'C:\\evil', '.', '..', 'CON']) {
+      const fallback = await files.importImage(dir, { name: 'c.png', bytes: pngBytes }, unsafe);
+      expect(fallback).toMatch(/^assets\/[a-f0-9]{64}\.png$/);
+      const resolved = path.resolve(dir, fallback);
+      expect(resolved.startsWith(path.resolve(dir, 'assets') + path.sep)).toBe(true);
+    }
+  });
 });

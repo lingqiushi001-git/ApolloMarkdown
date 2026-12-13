@@ -21,13 +21,13 @@ function parseYamlValue(raw: string): string | string[] {
   return trimmed.replace(/^['"]|['"]$/g, '');
 }
 
-/** Parse YAML front matter block. Returns null when no front matter is present. */
-export function parseFrontMatter(text: string): FrontMatter | null {
+const FRONT_MATTER_RE = /^\uFEFF?---[ \t]*\n([\s\S]*?)\n---[ \t]*(?:\n|$)/;
+
+function splitFrontMatter(text: string): { frontMatter: FrontMatter; body: string; lineOffset: number } | null {
   const normalized = text.replace(/\r\n/g, '\n');
-  if (!normalized.startsWith('---\n') && !normalized.startsWith('---\r\n')) return null;
-  const end = normalized.indexOf('\n---', 4);
-  if (end < 0) return null;
-  const block = normalized.slice(4, end);
+  const match = FRONT_MATTER_RE.exec(normalized);
+  if (!match) return null;
+  const block = match[1];
   const fm: FrontMatter = {};
   let currentKey: string | null = null;
   let listItems: string[] = [];
@@ -59,18 +59,22 @@ export function parseFrontMatter(text: string): FrontMatter | null {
   }
   if (currentKey && listItems.length > 0) fm[currentKey] = listItems;
 
-  return Object.keys(fm).length > 0 ? fm : null;
+  if (Object.keys(fm).length === 0) return null;
+  return {
+    frontMatter: fm,
+    body: normalized.slice(match[0].length),
+    lineOffset: countLines(match[0]),
+  };
+}
+
+/** Parse YAML front matter block. Returns null when no front matter is present. */
+export function parseFrontMatter(text: string): FrontMatter | null {
+  return splitFrontMatter(text)?.frontMatter ?? null;
 }
 
 /** Return the document text with the front matter block removed. */
 export function stripFrontMatter(text: string): string {
-  const normalized = text.replace(/\r\n/g, '\n');
-  if (!normalized.startsWith('---\n')) return text;
-  const end = normalized.indexOf('\n---', 4);
-  if (end < 0) return text;
-  // Skip the closing --- line and the newline after it
-  const afterClose = normalized.indexOf('\n', end + 4);
-  return afterClose >= 0 ? normalized.slice(afterClose + 1) : '';
+  return splitFrontMatter(text)?.body ?? text;
 }
 
 // ---------------------------------------------------------------------------
@@ -105,13 +109,13 @@ export interface ParsedBlock {
   endLine: number;
 }
 
-export function parseMarkdownBlocks(text: string): { blocks: ParsedBlock[]; headings: HeadingItem[] } {
+export function parseMarkdownBlocks(text: string, lineOffset = 0): { blocks: ParsedBlock[]; headings: HeadingItem[] } {
   const normalized = text.replace(/\r\n/g, '\n');
   const tokens = blockMarked.lexer(normalized);
   const blocks: ParsedBlock[] = [];
   const headings: HeadingItem[] = [];
 
-  let currentLine = 1;
+  let currentLine = 1 + lineOffset;
   let headingIdx = 0;
 
   for (const token of tokens) {
@@ -140,7 +144,8 @@ export function parseMarkdownBlocks(text: string): { blocks: ParsedBlock[]; head
 }
 
 export function extractHeadingsFast(text: string): HeadingItem[] {
-  const { headings } = parseMarkdownBlocks(stripFrontMatter(text));
+  const fm = splitFrontMatter(text);
+  const { headings } = parseMarkdownBlocks(fm ? fm.body : text, fm ? fm.lineOffset : 0);
   return headings;
 }
 
@@ -152,6 +157,7 @@ export function toggleTaskCheckboxInMarkdown(text: string, targetIndex: number):
   const lines = text.split('\n');
   let inFence = false;
   let fenceChar = '';
+  let fenceLen = 0;
   let idx = 0;
 
   for (let i = 0; i < lines.length; i++) {
@@ -161,8 +167,15 @@ export function toggleTaskCheckboxInMarkdown(text: string, targetIndex: number):
       if (!inFence) {
         inFence = true;
         fenceChar = fenceMatch[1][0];
-      } else if (fenceMatch[1][0] === fenceChar) {
+        fenceLen = fenceMatch[1].length;
+      } else if (
+        fenceMatch[1][0] === fenceChar &&
+        fenceMatch[1].length >= fenceLen &&
+        /^[ \t]*$/.test(line.slice(fenceMatch[0].length))
+      ) {
         inFence = false;
+        fenceChar = '';
+        fenceLen = 0;
       }
       continue;
     }
@@ -234,9 +247,6 @@ type HeadingTokenWithId = Token & { headingId?: string };
 
 // ---------------------------------------------------------------------------
 // Wiki-style [[link]] inline extension
-
-// ---------------------------------------------------------------------------
-// Wiki-style [[link]] inline extension
 // Syntax: [[TargetDoc]] or [[TargetDoc|Display Text]]
 // ---------------------------------------------------------------------------
 const WIKI_LINK_RE = /^\[\[([^\][\n]+?)(?:\|([^\][\n]*?))?\]\]/;
@@ -263,7 +273,7 @@ const wikiLinkExtension: Parameters<InstanceType<typeof Marked>['use']>[0] = {
       renderer(token: Record<string, unknown>) {
         const safeTarget = escapeHtml(String(token.target || ''));
         const safeDisplay = escapeHtml(String(token.display || safeTarget));
-        return '<a href="wiki://' + safeTarget + '" class="wiki-link" data-target="' + safeTarget + '">' + safeDisplay + '</a>';
+        return '<a href="#" class="wiki-link" data-target="' + safeTarget + '">' + safeDisplay + '</a>';
       },
     },
   ],
@@ -448,6 +458,8 @@ async function enhanceBlockElement(
           fig.title = '点击放大查看图表';
           let svg = mermaidCache.get(cacheKey);
           if (svg) {
+            mermaidCache.delete(cacheKey);
+            mermaidCache.set(cacheKey, svg);
             fig.innerHTML = svg;
             codeEl.parentElement?.replaceWith(fig);
           } else {
@@ -467,7 +479,7 @@ async function enhanceBlockElement(
                 ADD_TAGS: ['foreignObject'],
                 ADD_ATTR: ['xmlns'],
               });
-              if (mermaidCache.size > 120) {
+              if (mermaidCache.size >= 120) {
                 const firstKey = mermaidCache.keys().next().value;
                 if (firstKey) mermaidCache.delete(firstKey);
               }
@@ -505,7 +517,8 @@ export async function renderMarkdownIncremental(
   renderVersions.set(container, version);
   const isStale = () => renderVersions.get(container) !== version;
 
-  const { blocks, headings } = parseMarkdownBlocks(stripFrontMatter(text));
+  const fm = splitFrontMatter(text);
+  const { blocks, headings } = parseMarkdownBlocks(fm ? fm.body : text, fm ? fm.lineOffset : 0);
   const existingByKey = new Map<string, HTMLElement[]>();
   for (const child of container.children) {
     const el = child as HTMLElement;
