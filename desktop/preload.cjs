@@ -20,6 +20,7 @@ const methods = [
   'openDialog',
   'open',
   'resolveLink',
+  'resolveWikiLink',
   'save',
   'new',
   'createFolder',

@@ -492,10 +492,17 @@ const WIKI_SKIP_DIRS = new Set(['node_modules', '.git', '.svn', '.hg', '.idea', 
   async resolveWikiLink({ target, folder, source }) {
     if (!target || typeof target !== 'string') return null;
     const name = target.trim();
-    if (!name || name.includes('\0') || /[/\\]/.test(name) || name === '.' || name.includes('..')) {
+    const segments = name.split('/');
+    if (
+      !name ||
+      name.includes('\0') ||
+      name.includes('\\') ||
+      segments.some((s) => !s || s === '.' || s === '..')
+    ) {
       return null;
     }
     const withExt = /\.(md|markdown)$/i.test(name) ? name : name + '.md';
+    const nested = segments.length > 1;
 
     // Build authorized search roots: source file's directory first, then workspace folder
     const searchRoots = [];
@@ -517,6 +524,19 @@ const WIKI_SKIP_DIRS = new Set(['node_modules', '.git', '.svn', '.hg', '.idea', 
       } catch {}
     }
     if (searchRoots.length === 0) return null;
+
+    // Nested targets like [[sub/Doc]] resolve as a path relative to each search root
+    if (nested) {
+      for (const root of searchRoots) {
+        const candidate = path.resolve(root, withExt);
+        if (!within(root, candidate)) continue;
+        try {
+          if (!(await fs.stat(candidate)).isFile()) continue;
+          return await allowed(candidate);
+        } catch {}
+      }
+      return null;
+    }
 
     // Bounded recursive file search helper (max depth 5, skips hidden & vendor dirs)
     async function findInDir(dir, depth = 0) {
