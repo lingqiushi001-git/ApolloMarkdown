@@ -1,6 +1,8 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
+  ChevronLeft,
+  ChevronRight,
   Columns2,
   Eye,
   Link2,
@@ -28,9 +30,13 @@ interface TitleBarProps {
   zenMode: boolean;
   appearanceOpen: boolean;
   searchOpen: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
   onSelectTab: (id: string) => void;
   onCloseTab: (id: string) => void;
   onNewDoc: () => void;
+  onGoBack: () => void;
+  onGoForward: () => void;
   onTabContextMenu: (e: React.MouseEvent, tabId: string) => void;
   onChangeMode: (mode: ViewMode) => void;
   onToggleSidebar: () => void;
@@ -59,9 +65,13 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   zenMode,
   appearanceOpen,
   searchOpen,
+  canGoBack,
+  canGoForward,
   onSelectTab,
   onCloseTab,
   onNewDoc,
+  onGoBack,
+  onGoForward,
   onTabContextMenu,
   onChangeMode,
   onToggleSidebar,
@@ -139,14 +149,21 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         : 'text-[var(--md-muted)] hover:text-[var(--md-ink)] hover:bg-[var(--md-hover)]'
     }`;
 
+  const pillIconBtn = (active = false) =>
+    `no-drag inline-flex items-center justify-center w-[26px] h-[23px] rounded-[6px] transition-all duration-140 cursor-pointer active:scale-95 disabled:opacity-35 disabled:cursor-default disabled:pointer-events-none ${
+      active
+        ? 'bg-[var(--md-tint)] text-[var(--md-accent)]'
+        : 'text-[var(--md-muted)] hover:text-[var(--md-ink)] hover:bg-[var(--md-hover)]'
+    }`;
+
   return (
     <header
       className={`editorial-titlebar drag-region flex items-center h-[42px] shrink-0 border-b border-[var(--md-line)] bg-[var(--md-side)] select-none pr-3 gap-2 z-20 ${
         isMac ? 'pl-[78px]' : 'pl-3'
       }`}
     >
-      {/* Left: Sidebar toggle */}
-      <div className="flex items-center gap-1 shrink-0">
+      {/* Left: Sidebar toggle + History back/forward */}
+      <div className="flex items-center gap-1.5 shrink-0">
         <button
           type="button"
           className={iconBtn(settings.sidebar && !zenMode)}
@@ -156,6 +173,29 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         >
           <PanelLeft className="w-[15px] h-[15px]" />
         </button>
+
+        <div className="no-drag inline-flex items-center p-[2px] rounded-[8px] border border-[var(--md-line)] bg-[var(--md-hover)]/60">
+          <button
+            type="button"
+            disabled={!canGoBack}
+            onClick={onGoBack}
+            title={`后退 (${shortcutLabel('Alt+Left', platform)})`}
+            aria-label="后退"
+            className="inline-flex items-center justify-center w-[24px] h-[23px] rounded-[6px] text-[var(--md-muted)] hover:text-[var(--md-ink)] hover:bg-[var(--md-elevated)] transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-default disabled:pointer-events-none"
+          >
+            <ChevronLeft className="w-[14px] h-[14px]" />
+          </button>
+          <button
+            type="button"
+            disabled={!canGoForward}
+            onClick={onGoForward}
+            title={`前进 (${shortcutLabel('Alt+Right', platform)})`}
+            aria-label="前进"
+            className="inline-flex items-center justify-center w-[24px] h-[23px] rounded-[6px] text-[var(--md-muted)] hover:text-[var(--md-ink)] hover:bg-[var(--md-elevated)] transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-default disabled:pointer-events-none"
+          >
+            <ChevronRight className="w-[14px] h-[14px]" />
+          </button>
+        </div>
       </div>
 
       {/* Center: Scrollable compact tabs */}
@@ -299,59 +339,59 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           })}
         </div>
 
-        <div className="w-px h-4 bg-[var(--md-line)] mx-0.5" />
+        <div className="inline-flex items-center gap-0.5 p-[2px] rounded-[8px] border border-[var(--md-line)] bg-[var(--md-elevated)]/65">
+          <button
+            type="button"
+            className={pillIconBtn(searchOpen)}
+            onClick={onToggleSearch}
+            title={`查找与全局检索 (${shortcutLabel('Mod+F', platform)})`}
+            aria-label="查找"
+          >
+            <Search className="w-[14px] h-[14px]" />
+          </button>
 
-        <button
-          type="button"
-          className={iconBtn(searchOpen)}
-          onClick={onToggleSearch}
-          title={`查找与全局检索 (${shortcutLabel('Mod+F', platform)})`}
-          aria-label="查找"
-        >
-          <Search className="w-[15px] h-[15px]" />
-        </button>
+          <button
+            type="button"
+            disabled={!hasDoc}
+            className={pillIconBtn(hasDoc && settings.outline && !zenMode)}
+            onClick={onToggleOutline}
+            title={hasDoc ? `切换本文目录 (${shortcutLabel('Mod+Shift+L', platform)})` : '打开文档后可查看目录'}
+            aria-label="目录"
+          >
+            <TableOfContents className="w-[14px] h-[14px]" />
+          </button>
 
-        <button
-          type="button"
-          disabled={!hasDoc}
-          className={iconBtn(hasDoc && settings.outline && !zenMode)}
-          onClick={onToggleOutline}
-          title={hasDoc ? `切换本文目录 (${shortcutLabel('Mod+Shift+L', platform)})` : '打开文档后可查看目录'}
-          aria-label="目录"
-        >
-          <TableOfContents className="w-[15px] h-[15px]" />
-        </button>
+          <button
+            type="button"
+            className={pillIconBtn(appearanceOpen)}
+            onClick={onToggleAppearance}
+            title="外观、纸面主题与排版"
+            aria-label="外观与排版"
+          >
+            <Palette className="w-[14px] h-[14px]" />
+          </button>
 
-        <button
-          type="button"
-          className={iconBtn(appearanceOpen)}
-          onClick={onToggleAppearance}
-          title="外观、纸面主题与排版"
-          aria-label="外观与排版"
-        >
-          <Palette className="w-[15px] h-[15px]" />
-        </button>
+          <button
+            type="button"
+            disabled={!hasDoc}
+            className={pillIconBtn(hasDoc && zenMode)}
+            onClick={onToggleZen}
+            title={zenMode ? `退出专注阅读模式 (${shortcutLabel('Mod+Alt+Z', platform)})` : `专注阅读模式：收起双侧栏并淡化边栏 (${shortcutLabel('Mod+Alt+Z', platform)})`}
+            aria-label="专注阅读"
+          >
+            {zenMode ? <Minimize2 className="w-[14px] h-[14px]" /> : <Maximize2 className="w-[14px] h-[14px]" />}
+          </button>
 
-        <button
-          type="button"
-          disabled={!hasDoc}
-          className={iconBtn(hasDoc && zenMode)}
-          onClick={onToggleZen}
-          title={zenMode ? `退出专注阅读模式 (${shortcutLabel('Mod+Alt+Z', platform)})` : `专注阅读模式：收起双侧栏并淡化边栏 (${shortcutLabel('Mod+Alt+Z', platform)})`}
-          aria-label="专注阅读"
-        >
-          {zenMode ? <Minimize2 className="w-[15px] h-[15px]" /> : <Maximize2 className="w-[15px] h-[15px]" />}
-        </button>
-
-        <button
-          type="button"
-          className={iconBtn(false)}
-          onClick={onOpenSettings}
-          title={`偏好设置 (${shortcutLabel('Mod+,', platform)})`}
-          aria-label="偏好设置"
-        >
-          <Settings className="w-[15px] h-[15px]" />
-        </button>
+          <button
+            type="button"
+            className={pillIconBtn(false)}
+            onClick={onOpenSettings}
+            title={`偏好设置 (${shortcutLabel('Mod+,', platform)})`}
+            aria-label="偏好设置"
+          >
+            <Settings className="w-[14px] h-[14px]" />
+          </button>
+        </div>
       </div>
     </header>
   );

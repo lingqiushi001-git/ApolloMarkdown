@@ -15,7 +15,6 @@ interface ReaderPaneProps {
   dark: boolean;
   adaptiveWidth: boolean;
   localSearchQuery: string;
-  workspaceFolder: string;
   recentFiles: FlatFileEntry[];
   onHeadingsChange: (headings: HeadingItem[]) => void;
   onActiveHeadingChange: (id: string | null) => void;
@@ -30,17 +29,6 @@ interface ReaderPaneProps {
   onOpenDoc: (filePath: string) => void;
 }
 
-function folderHint(tab: DocTab, workspaceFolder: string): string {
-  if (tab.folder && workspaceFolder && tab.folder.startsWith(workspaceFolder)) {
-    const rel = tab.folder.slice(workspaceFolder.length).replace(/^[\\/]/, '');
-    return rel || '根目录';
-  }
-  if (tab.folder) {
-    return tab.folder.split(/[\\/]/).filter(Boolean).at(-1) || '本地文档';
-  }
-  return '本地草稿';
-}
-
 export const ReaderPane = forwardRef<ReaderHandle, ReaderPaneProps>(
   (
     {
@@ -48,7 +36,6 @@ export const ReaderPane = forwardRef<ReaderHandle, ReaderPaneProps>(
       dark,
       adaptiveWidth,
       localSearchQuery,
-      workspaceFolder,
       recentFiles,
       onHeadingsChange,
       onActiveHeadingChange,
@@ -338,8 +325,6 @@ export const ReaderPane = forwardRef<ReaderHandle, ReaderPaneProps>(
       );
     }
 
-    const eyebrowFolder = folderHint(tab, workspaceFolder);
-
     return (
       <section className="pane-contain relative flex-1 flex flex-col h-full min-w-0 bg-[var(--md-bg)]">
         {/* 2px Real-Time Reading Progress Hairline */}
@@ -351,12 +336,12 @@ export const ReaderPane = forwardRef<ReaderHandle, ReaderPaneProps>(
         </div>
 
         <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto scroll-smooth">
-          <div
-            className={`prose ${adaptiveWidth ? 'adaptive-width' : ''}`}
-            style={{ paddingBottom: 0, paddingTop: adaptiveWidth ? '24px' : '32px' }}
-          >
-            {/* Front matter metadata card */}
-            {frontMatter && (
+          {frontMatter && (
+            <div
+              className={`prose ${adaptiveWidth ? 'adaptive-width' : ''}`}
+              style={{ paddingBottom: 0, paddingTop: adaptiveWidth ? '24px' : '32px' }}
+            >
+              {/* Front matter metadata card */}
               <div className="mb-4 px-3.5 py-2.5 rounded-[10px] border border-[var(--md-line)] bg-[var(--md-elevated)] text-[12px] text-[var(--md-secondary)] space-y-1 select-none">
                 {frontMatter.title && (
                   <div className="font-semibold text-[13.5px] text-[var(--md-ink)] leading-snug">
@@ -400,19 +385,13 @@ export const ReaderPane = forwardRef<ReaderHandle, ReaderPaneProps>(
                   </div>
                 )}
               </div>
-            )}
-
-            <div className="text-[11.5px] font-mono text-[var(--md-muted)] mb-2.5 flex items-center gap-2.5 select-none">
-              <span>{eyebrowFolder}</span>
-              <span className="opacity-45">·</span>
-              <span className="tabular-nums">{tab.text.length.toLocaleString()} 字</span>
             </div>
-          </div>
+          )}
           <article
             ref={proseRef}
             onClick={handleClick}
             className={`prose ${adaptiveWidth ? 'adaptive-width' : ''}`}
-            style={{ paddingTop: 0 }}
+            style={{ paddingTop: frontMatter ? 0 : adaptiveWidth ? '24px' : '32px' }}
           />
         </div>
       </section>

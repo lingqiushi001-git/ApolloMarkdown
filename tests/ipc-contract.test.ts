@@ -48,4 +48,13 @@ describe('IPC contract: renderer calls ↔ preload whitelist ↔ main handlers',
     const req = createRequire(import.meta.url);
     expect(typeof req('../desktop/links.cjs').resolveDocumentLink).toBe('function');
   });
+
+  it('all desktop CJS modules parse without syntax errors', () => {
+    const cjsFiles = fs.readdirSync(path.join(root, 'desktop')).filter((f) => f.endsWith('.cjs'));
+    expect(cjsFiles.length).toBeGreaterThan(0);
+    for (const file of cjsFiles) {
+      const code = read(path.join('desktop', file));
+      expect(() => new Function('exports', 'require', 'module', '__filename', '__dirname', code)).not.toThrow();
+    }
+  });
 });

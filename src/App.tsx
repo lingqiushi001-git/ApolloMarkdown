@@ -34,6 +34,9 @@ import { SettingsModal } from './components/SettingsModal';
 import { ContextMenu, type ContextAction, type ContextMenuState } from './components/ContextMenu';
 import { StatusBar } from './components/StatusBar';
 import { LightboxModal, type LightboxPayload } from './components/LightboxModal';
+import { BreadcrumbBar } from './components/BreadcrumbBar';
+
+type NavEntry = { tabId: string; path: string | null };
 
 function makeTab(partial: Partial<DocTab> = {}): DocTab {
   return {
@@ -106,6 +109,9 @@ export const App: React.FC = () => {
   const lastExternalCheckRef = useRef(0);
   const lastBgErrorRef = useRef(0);
   const splitResizeCleanupRef = useRef<(() => void) | null>(null);
+  const navHistoryRef = useRef<{ entries: NavEntry[]; index: number }>({ entries: [], index: -1 });
+  const navigatingHistoryRef = useRef(false);
+  const [navState, setNavState] = useState({ canBack: false, canForward: false });
 
   useEffect(() => {
     return () => {
@@ -310,6 +316,106 @@ export const App: React.FC = () => {
       }
     },
     [checkSingleTabExternalChange, openDocPayload, showToast]
+  );
+
+  const isNavReachable = useCallback((entry: NavEntry) => {
+    return !!entry.path || tabsRef.current.some((t) => t.id === entry.tabId);
+  }, []);
+
+  const syncNavState = useCallback(() => {
+    const { entries, index } = navHistoryRef.current;
+    let canBack = false;
+    for (let i = index - 1; i >= 0; i--) {
+      if (isNavReachable(entries[i])) {
+        canBack = true;
+        break;
+      }
+    }
+    let canForward = false;
+    for (let i = index + 1; i < entries.length; i++) {
+      if (isNavReachable(entries[i])) {
+        canForward = true;
+        break;
+      }
+    }
+    setNavState({ canBack, canForward });
+  }, [isNavReachable]);
+
+  const currentTabId = activeTab?.id ?? null;
+  const currentTabPath = activeTab?.path ?? null;
+
+  useEffect(() => {
+    if (navigatingHistoryRef.current) {
+      navigatingHistoryRef.current = false;
+      syncNavState();
+      return;
+    }
+    if (!currentTabId) {
+      syncNavState();
+      return;
+    }
+    const hist = navHistoryRef.current;
+    const current = hist.entries[hist.index];
+    if (current && current.tabId === currentTabId) {
+      if (current.path !== currentTabPath) {
+        hist.entries[hist.index] = { tabId: currentTabId, path: currentTabPath };
+      }
+      syncNavState();
+      return;
+    }
+    const nextEntries = [...hist.entries.slice(0, hist.index + 1), { tabId: currentTabId, path: currentTabPath }].slice(-50);
+    hist.entries = nextEntries;
+    hist.index = nextEntries.length - 1;
+    syncNavState();
+  }, [currentTabId, currentTabPath, syncNavState]);
+
+  const handleNavigateHistory = useCallback(
+    async (delta: -1 | 1) => {
+      const hist = navHistoryRef.current;
+      let targetIdx = hist.index + delta;
+      while (targetIdx >= 0 && targetIdx < hist.entries.length) {
+        const candidate = hist.entries[targetIdx];
+        if (isNavReachable(candidate)) break;
+        targetIdx += delta;
+      }
+      if (targetIdx < 0 || targetIdx >= hist.entries.length) {
+        syncNavState();
+        return;
+      }
+
+      const prevIdx = hist.index;
+      const entry = hist.entries[targetIdx];
+      const existing = tabsRef.current.find((t) => t.id === entry.tabId);
+      if (existing) {
+        hist.index = targetIdx;
+        if (existing.id === activeTabIdRef.current) {
+          syncNavState();
+          return;
+        }
+        navigatingHistoryRef.current = true;
+        setActiveTabId(existing.id);
+        return;
+      }
+
+      if (entry.path) {
+        const prevActiveId = activeTabIdRef.current;
+        hist.index = targetIdx;
+        navigatingHistoryRef.current = true;
+        const reopened = await openFileByPath(entry.path);
+        if (reopened) {
+          hist.entries[targetIdx] = { tabId: reopened.id, path: reopened.path };
+          if (reopened.id === prevActiveId) {
+            navigatingHistoryRef.current = false;
+          }
+          syncNavState();
+        } else {
+          navigatingHistoryRef.current = false;
+          hist.index = prevIdx;
+          syncNavState();
+        }
+      }
+    },
+    [isNavReachable, openFileByPath, syncNavState]
   );
 
   const handleChooseFolder = useCallback(async () => {
@@ -1000,7 +1106,10 @@ export const App: React.FC = () => {
       const mod = e.metaKey || e.ctrlKey;
       if (typing && !mod) return;
       if (typing && /^[1-9]$/.test(e.key)) return;
-      if (mod && e.key.toLowerCase() === 'p' && !e.shiftKey) {
+      if (!typing && !mod && !e.shiftKey && e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+        e.preventDefault();
+        void handleNavigateHistory(e.key === 'ArrowLeft' ? -1 : 1);
+      } else if (mod && e.key.toLowerCase() === 'p' && !e.shiftKey) {
         e.preventDefault();
         setQuickOpen((v) => !v);
       } else if (mod && e.altKey && e.key.toLowerCase() === 'z') {
@@ -1019,7 +1128,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [handleNavigateHistory]);
 
   // Drag & Drop files/folders onto window
   const handleWindowDragOver = (e: React.DragEvent) => {
@@ -1103,10 +1212,15 @@ export const App: React.FC = () => {
   const showReader = !activeTab || mode === 'read' || mode === 'split';
   const showSidebar = settings.sidebar && !effectiveZen;
   const showOutline = !!activeTab && settings.outline && !effectiveZen;
-  const activeHeadingText = useMemo(
-    () => (activeTab && activeHeadingId ? headings.find((h) => h.id === activeHeadingId)?.text || null : null),
-    [activeTab, activeHeadingId, headings]
-  );
+
+  const handleSelectHeading = useCallback((h: HeadingItem) => {
+    setActiveHeadingId(h.id);
+    readerRef.current?.scrollToLine(h.line);
+    const currentMode = tabsRef.current.find((t) => t.id === activeTabIdRef.current)?.mode || 'read';
+    if (currentMode === 'edit' || (currentMode === 'split' && settingsRef.current.sync)) {
+      editorRef.current?.goLine(h.line);
+    }
+  }, []);
 
   const leftPct = settings.swapped ? 100 - settings.editorPercent : settings.editorPercent;
 
@@ -1131,9 +1245,13 @@ export const App: React.FC = () => {
         zenMode={effectiveZen}
         appearanceOpen={appearanceOpen}
         searchOpen={searchOpen}
+        canGoBack={navState.canBack}
+        canGoForward={navState.canForward}
         onSelectTab={setActiveTabId}
         onCloseTab={closeTab}
         onNewDoc={() => setPromptModal({ kind: 'new-doc', targetDir: workspaceRef.current, value: '' })}
+        onGoBack={() => void handleNavigateHistory(-1)}
+        onGoForward={() => void handleNavigateHistory(1)}
         onTabContextMenu={(e, tabId) => {
           e.preventDefault();
           const t = tabs.find((x) => x.id === tabId);
@@ -1228,78 +1346,92 @@ export const App: React.FC = () => {
 
         {/* Document Panes + Outline */}
         <main className="flex-1 flex min-w-0 h-full relative overflow-hidden">
-          <div
-            ref={panesRef}
-            className="flex-1 flex min-w-0 h-full overflow-hidden"
-            style={{ flexDirection: mode === 'split' && settings.swapped ? 'row-reverse' : 'row' }}
-          >
-            {showEditor && activeTab && (
-              <div
-                style={{ width: mode === 'split' ? `${settings.swapped ? 100 - leftPct : leftPct}%` : '100%' }}
-                className="h-full min-w-0 flex flex-col"
-              >
-                <EditorPane
-                  ref={editorRef}
-                  docId={activeTab.id}
-                  text={activeTab.text}
-                  readOnly={!!activeTab.transferring}
-                  dark={dark}
-                  editorSize={settings.editorSize}
-                  codeFont={getCodeFontFamily(settings.codeFont)}
-                  showLineNumbers={settings.showLineNumbers}
-                  onToggleLineNumbers={() => updateSetting('showLineNumbers', !settings.showLineNumbers)}
-                  onChange={handleEditorChange}
-                  onScrollLine={(line) => {
-                    if (mode === 'split' && settings.sync) {
-                      readerRef.current?.scrollToLine(line);
-                    }
-                  }}
-                  onInsertImage={handlePickImage}
-                  onPasteOrDropImages={handlePasteOrDropImages}
-                />
-              </div>
-            )}
-
-            {mode === 'split' && (
-              <div
-                onPointerDown={startSplitResize}
-                onDoubleClick={() => {
-                  updateSetting('editorPercent', 50);
-                  showToast('已恢复 50 / 50 均分');
-                }}
-                title="拖拽调整比例，双击恢复 50/50 均分"
-                className={`split-handle ${splitDragging ? 'dragging' : ''}`}
+          <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
+            {activeTab && (
+              <BreadcrumbBar
+                tab={activeTab}
+                workspaceFolder={workspaceFolder}
+                folderLabels={folderLabels}
+                flatFiles={flatFiles}
+                headings={headings}
+                activeHeadingId={activeHeadingId}
+                onOpenQuickOpen={() => setQuickOpen(true)}
+                onOpenDoc={openFileByPath}
+                onSelectHeading={handleSelectHeading}
               />
             )}
+            <div
+              ref={panesRef}
+              className="flex-1 flex min-w-0 min-h-0 overflow-hidden"
+              style={{ flexDirection: mode === 'split' && settings.swapped ? 'row-reverse' : 'row' }}
+            >
+              {showEditor && activeTab && (
+                <div
+                  style={{ width: mode === 'split' ? `${settings.swapped ? 100 - leftPct : leftPct}%` : '100%' }}
+                  className="h-full min-w-0 flex flex-col"
+                >
+                  <EditorPane
+                    ref={editorRef}
+                    docId={activeTab.id}
+                    text={activeTab.text}
+                    readOnly={!!activeTab.transferring}
+                    dark={dark}
+                    editorSize={settings.editorSize}
+                    codeFont={getCodeFontFamily(settings.codeFont)}
+                    showLineNumbers={settings.showLineNumbers}
+                    onToggleLineNumbers={() => updateSetting('showLineNumbers', !settings.showLineNumbers)}
+                    onChange={handleEditorChange}
+                    onScrollLine={(line) => {
+                      if (mode === 'split' && settings.sync) {
+                        readerRef.current?.scrollToLine(line);
+                      }
+                    }}
+                    onInsertImage={handlePickImage}
+                    onPasteOrDropImages={handlePasteOrDropImages}
+                  />
+                </div>
+              )}
 
-            {showReader && (
-              <div className="flex-1 min-w-0 h-full flex flex-col">
-                <ReaderPane
-                  ref={readerRef}
-                  tab={activeTab}
-                  dark={dark}
-                  adaptiveWidth={settings.widthMode === 'full' || settings.widthMode === 'adaptive' || mode === 'split'}
-                  localSearchQuery={searchOpen && searchScope === 'local' ? searchQuery : ''}
-                  workspaceFolder={workspaceFolder}
-                  recentFiles={flatFiles}
-                  onHeadingsChange={setHeadings}
-                  onActiveHeadingChange={setActiveHeadingId}
-                  onProgressChange={setReadProgress}
-                  onScrollLine={(line) => {
-                    if (mode === 'split' && settings.sync) {
-                      editorRef.current?.scrollToSourceLine(line);
-                    }
+              {mode === 'split' && (
+                <div
+                  onPointerDown={startSplitResize}
+                  onDoubleClick={() => {
+                    updateSetting('editorPercent', 50);
+                    showToast('已恢复 50 / 50 均分');
                   }}
-                  onLinkClick={handleLinkClick}
-                  onToggleTask={handleToggleTask}
-                  onOpenLightbox={setLightbox}
-                  onNewDoc={() => setPromptModal({ kind: 'new-doc', targetDir: workspaceRef.current, value: '' })}
-                  onChooseFolder={handleChooseFolder}
-                  onOpenFile={handleOpenFile}
-                  onOpenDoc={openFileByPath}
+                  title="拖拽调整比例，双击恢复 50/50 均分"
+                  className={`split-handle ${splitDragging ? 'dragging' : ''}`}
                 />
-              </div>
-            )}
+              )}
+
+              {showReader && (
+                <div className="flex-1 min-w-0 h-full flex flex-col">
+                  <ReaderPane
+                    ref={readerRef}
+                    tab={activeTab}
+                    dark={dark}
+                    adaptiveWidth={settings.widthMode === 'full' || settings.widthMode === 'adaptive' || mode === 'split'}
+                    localSearchQuery={searchOpen && searchScope === 'local' ? searchQuery : ''}
+                    recentFiles={flatFiles}
+                    onHeadingsChange={setHeadings}
+                    onActiveHeadingChange={setActiveHeadingId}
+                    onProgressChange={setReadProgress}
+                    onScrollLine={(line) => {
+                      if (mode === 'split' && settings.sync) {
+                        editorRef.current?.scrollToSourceLine(line);
+                      }
+                    }}
+                    onLinkClick={handleLinkClick}
+                    onToggleTask={handleToggleTask}
+                    onOpenLightbox={setLightbox}
+                    onNewDoc={() => setPromptModal({ kind: 'new-doc', targetDir: workspaceRef.current, value: '' })}
+                    onChooseFolder={handleChooseFolder}
+                    onOpenFile={handleOpenFile}
+                    onOpenDoc={openFileByPath}
+                  />
+                </div>
+              )}
+            </div>
           </div>
 
           {showOutline && (
@@ -1310,13 +1442,7 @@ export const App: React.FC = () => {
               width={settings.outlineWidth}
               style={settings.outlineStyle}
               position={settings.outlinePosition}
-              onSelect={(h) => {
-                setActiveHeadingId(h.id);
-                readerRef.current?.scrollToLine(h.line);
-                if (mode === 'edit' || (mode === 'split' && settings.sync)) {
-                  editorRef.current?.goLine(h.line);
-                }
-              }}
+              onSelect={handleSelectHeading}
               onClose={() => updateSetting('outline', false)}
               onResize={(w) => updateSetting('outlineWidth', w)}
             />
@@ -1327,8 +1453,6 @@ export const App: React.FC = () => {
       {/* Compact Bottom StatusBar */}
       <StatusBar
         tab={activeTab}
-        workspaceFolder={workspaceFolder}
-        activeHeadingText={activeHeadingText}
         readProgress={readProgress}
         onReload={reloadActiveTab}
         onSaveAs={() => activeTab && saveAsOrMoveTab(activeTab.id, false)}

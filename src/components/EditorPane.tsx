@@ -1,11 +1,29 @@
-import React, { useEffect, useImperativeHandle, useRef, forwardRef } from 'react';
+import React, { useEffect, useImperativeHandle, useRef, useState, forwardRef } from 'react';
 import { EditorState, Compartment } from '@codemirror/state';
 import { EditorView, keymap, highlightActiveLine, drawSelection, lineNumbers, highlightActiveLineGutter } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { markdown } from '@codemirror/lang-markdown';
 import { syntaxHighlighting, HighlightStyle, bracketMatching } from '@codemirror/language';
 import { tags } from '@lezer/highlight';
-import { Bold, Code, Hash, Heading2, Image as ImageIcon, Italic, Link, List, Strikethrough } from 'lucide-react';
+import {
+  Bold,
+  Check,
+  ChevronDown,
+  Code,
+  Hash,
+  Image as ImageIcon,
+  Italic,
+  Link2,
+  List,
+  ListChecks,
+  ListOrdered,
+  Minus,
+  Plus,
+  Quote,
+  SquareCode,
+  Strikethrough,
+  Table2,
+} from 'lucide-react';
 import { shortcutLabel } from '../lib/platform';
 
 const markdownHighlightStyle = HighlightStyle.define([
@@ -101,6 +119,67 @@ function insertLink(view: EditorView): boolean {
   return true;
 }
 
+function getActiveHeadingLevel(view: EditorView): number {
+  const line = view.state.doc.lineAt(view.state.selection.main.head);
+  const m = /^(#{1,4})(?:\s|$)/.exec(line.text);
+  return m ? m[1].length : 0;
+}
+
+function setHeadingLevel(view: EditorView, level: 0 | 1 | 2 | 3 | 4): boolean {
+  if (view.state.readOnly) return false;
+  const sel = view.state.selection.main;
+  const line = view.state.doc.lineAt(sel.head);
+  const m = /^(#{1,6}\s*)/.exec(line.text);
+  const oldPrefixLen = m ? m[1].length : 0;
+  const newPrefix = level === 0 ? '' : '#'.repeat(level) + ' ';
+  const offsetInLine = Math.max(0, sel.head - line.from - oldPrefixLen);
+  const nextCursor = line.from + newPrefix.length + offsetInLine;
+  view.dispatch({
+    changes: { from: line.from, to: line.from + oldPrefixLen, insert: newPrefix },
+    selection: { anchor: nextCursor, head: nextCursor },
+  });
+  return true;
+}
+
+function toggleLinePrefix(view: EditorView, prefix: string): boolean {
+  if (view.state.readOnly) return false;
+  const sel = view.state.selection.main;
+  const line = view.state.doc.lineAt(sel.head);
+  if (line.text.startsWith(prefix)) {
+    const nextCursor = Math.max(line.from, sel.head - prefix.length);
+    view.dispatch({
+      changes: { from: line.from, to: line.from + prefix.length, insert: '' },
+      selection: { anchor: nextCursor, head: nextCursor },
+    });
+    return true;
+  }
+  const existing = /^(\s*(?:- \[[ xX]\] |[-*+] |\d+\. |> ))/.exec(line.text);
+  const replaceLen = existing ? existing[1].length : 0;
+  const delta = prefix.length - replaceLen;
+  const nextCursor = Math.max(line.from + prefix.length, sel.head + delta);
+  view.dispatch({
+    changes: { from: line.from, to: line.from + replaceLen, insert: prefix },
+    selection: { anchor: nextCursor, head: nextCursor },
+  });
+  return true;
+}
+
+function insertBlockTemplate(view: EditorView, snippet: string): boolean {
+  if (view.state.readOnly) return false;
+  const sel = view.state.selection.main;
+  const line = view.state.doc.lineAt(sel.from);
+  const needLeadingNl = line.text.trim().length > 0 ? '\n\n' : '';
+  const afterText = view.state.sliceDoc(sel.to, Math.min(view.state.doc.length, sel.to + 2));
+  const needTrailingNl = afterText.startsWith('\n') ? '' : '\n';
+  const textToInsert = needLeadingNl + snippet + needTrailingNl;
+  const pos = sel.from + textToInsert.length;
+  view.dispatch({
+    changes: { from: sel.from, to: sel.to, insert: textToInsert },
+    selection: { anchor: pos, head: pos },
+  });
+  return true;
+}
+
 export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(
   ({ docId, text, readOnly, dark, editorSize, codeFont, showLineNumbers, onToggleLineNumbers, onChange, onScrollLine, onInsertImage, onPasteOrDropImages }, ref) => {
     const hostRef = useRef<HTMLDivElement>(null);
@@ -109,6 +188,11 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(
     const currentIdRef = useRef<string | null>(null);
     const suppressChangeRef = useRef(false);
     const suppressScrollRef = useRef(false);
+    const activeHeadingRef = useRef(0);
+    const toolbarRef = useRef<HTMLDivElement>(null);
+
+    const [activeHeadingLevel, setActiveHeadingLevel] = useState(0);
+    const [openMenu, setOpenMenu] = useState<'heading' | 'list' | 'insert' | null>(null);
 
     const themeComp = useRef(new Compartment());
     const readOnlyComp = useRef(new Compartment());
@@ -225,8 +309,35 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(
         if (update.docChanged && !suppressChangeRef.current) {
           onChangeRef.current(update.state.doc.toString());
         }
+        if (update.selectionSet || update.docChanged) {
+          const line = update.state.doc.lineAt(update.state.selection.main.head);
+          const m = /^(#{1,4})(?:\s|$)/.exec(line.text);
+          const lvl = m ? m[1].length : 0;
+          if (lvl !== activeHeadingRef.current) {
+            activeHeadingRef.current = lvl;
+            setActiveHeadingLevel(lvl);
+          }
+        }
       }),
     ];
+
+    useEffect(() => {
+      if (!openMenu) return;
+      const onDown = (e: MouseEvent) => {
+        if (toolbarRef.current && !toolbarRef.current.contains(e.target as Node)) {
+          setOpenMenu(null);
+        }
+      };
+      const onKey = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') setOpenMenu(null);
+      };
+      window.addEventListener('mousedown', onDown);
+      window.addEventListener('keydown', onKey);
+      return () => {
+        window.removeEventListener('mousedown', onDown);
+        window.removeEventListener('keydown', onKey);
+      };
+    }, [openMenu]);
 
     useEffect(() => {
       if (!hostRef.current) return;
@@ -276,6 +387,11 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(
         suppressChangeRef.current = true;
         view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } });
         suppressChangeRef.current = false;
+      }
+      const lvl = getActiveHeadingLevel(view);
+      if (lvl !== activeHeadingRef.current) {
+        activeHeadingRef.current = lvl;
+        setActiveHeadingLevel(lvl);
       }
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [docId, text]);
@@ -372,51 +488,283 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(
       },
     }));
 
-    const toolbarItems = [
-      { label: '标题', icon: Heading2, run: () => viewRef.current && wrapOrToggle(viewRef.current, '## ', '', '标题') },
-      { label: `加粗 (${shortcutLabel('Mod+B')})`, icon: Bold, run: () => viewRef.current && wrapOrToggle(viewRef.current, '**', '**', '加粗文字') },
-      { label: `斜体 (${shortcutLabel('Mod+I')})`, icon: Italic, run: () => viewRef.current && wrapOrToggle(viewRef.current, '*', '*', '斜体文字') },
-      { label: '删除线', icon: Strikethrough, run: () => viewRef.current && wrapOrToggle(viewRef.current, '~~', '~~', '删除线') },
-      { label: '列表', icon: List, run: () => viewRef.current && wrapOrToggle(viewRef.current, '- ', '', '列表项') },
-      { label: `链接 (${shortcutLabel('Mod+K')})`, icon: Link, run: () => viewRef.current && insertLink(viewRef.current) },
-      { label: `代码块 (${shortcutLabel('Mod+Shift+K')})`, icon: Code, run: () => viewRef.current && wrapOrToggle(viewRef.current, '```\n', '\n```', '代码') },
-      { label: '插入图片', icon: ImageIcon, run: onInsertImage },
+    const runAndFocus = (fn: (view: EditorView) => void) => {
+      const view = viewRef.current;
+      if (!view || readOnly) return;
+      fn(view);
+      setOpenMenu(null);
+      view.focus();
+    };
+
+    const headingLabel = activeHeadingLevel === 0 ? '正文' : `标题 ${activeHeadingLevel}`;
+    const pillClass =
+      'inline-flex items-center rounded-full border border-[var(--md-line)] bg-[var(--md-elevated)] shadow-[0_1px_2px_rgba(0,0,0,0.04)]';
+    const inlineBtnClass =
+      'inline-flex items-center justify-center w-[27px] h-[26px] rounded-full text-[var(--md-secondary)] hover:text-[var(--md-ink)] hover:bg-[var(--md-hover)] cursor-pointer transition-colors disabled:opacity-35 disabled:pointer-events-none';
+
+    const headingOptions: { level: 0 | 1 | 2 | 3 | 4; label: string; tag: string; sizeCls: string }[] = [
+      { level: 0, label: '正文', tag: 'P', sizeCls: 'text-[12.5px] font-normal' },
+      { level: 1, label: '一级标题', tag: 'H1', sizeCls: 'text-[14.5px] font-bold' },
+      { level: 2, label: '二级标题', tag: 'H2', sizeCls: 'text-[13.5px] font-semibold' },
+      { level: 3, label: '三级标题', tag: 'H3', sizeCls: 'text-[12.5px] font-semibold' },
+      { level: 4, label: '四级标题', tag: 'H4', sizeCls: 'text-[12px] font-medium' },
     ];
 
     return (
       <section className="pane-contain flex flex-col h-full min-w-0 bg-[var(--md-bg)]">
-        {/* Slim contextual formatting bar (only shown when editing) */}
-        <div className="h-[36px] shrink-0 px-3.5 flex items-center justify-between border-b border-[var(--md-line)] bg-[var(--md-bg)] select-none">
-          <div className="flex items-center gap-0.5">
-            {toolbarItems.map(({ label, icon: Icon, run }) => (
-              <button
-                key={label}
-                type="button"
-                onClick={() => {
-                  run();
-                  viewRef.current?.focus();
-                }}
-                title={label}
-                className="inline-flex items-center justify-center w-[26px] h-[25px] rounded-[5px] text-[var(--md-muted)] hover:text-[var(--md-ink)] hover:bg-[var(--md-hover)] cursor-pointer transition-colors"
-              >
-                <Icon className="w-[13.5px] h-[13.5px]" />
-              </button>
-            ))}
-          </div>
-          <div className="flex items-center gap-2">
+        {/* Floating pill-group formatting bar */}
+        <div className="h-[42px] shrink-0 px-4 flex items-center justify-between gap-2 bg-[var(--md-bg)] select-none relative z-20">
+          <div className="flex items-center">
             <button
               type="button"
               onClick={onToggleLineNumbers}
               title={showLineNumbers ? '隐藏行号' : '显示行号'}
-              className={`inline-flex items-center gap-1 px-1.5 h-[25px] rounded-[5px] text-[11.5px] cursor-pointer transition-colors ${
+              className={`inline-flex items-center gap-1 px-2.5 h-[28px] rounded-full border text-[11.5px] cursor-pointer transition-colors ${
                 showLineNumbers
-                  ? 'bg-[var(--md-tint)] text-[var(--md-accent)] font-medium'
-                  : 'text-[var(--md-muted)] hover:text-[var(--md-ink)] hover:bg-[var(--md-hover)]'
+                  ? 'border-transparent bg-[var(--md-tint)] text-[var(--md-accent)] font-medium'
+                  : 'border-[var(--md-line)] bg-[var(--md-elevated)] text-[var(--md-muted)] hover:text-[var(--md-ink)] hover:bg-[var(--md-hover)]'
               }`}
             >
               <Hash className="w-3 h-3" />
               <span>行号</span>
             </button>
+          </div>
+
+          <div ref={toolbarRef} className="flex items-center gap-1.5 flex-wrap">
+            {/* 1. Heading dropdown pill */}
+            <div className="relative">
+              <button
+                type="button"
+                disabled={readOnly}
+                onClick={() => setOpenMenu((m) => (m === 'heading' ? null : 'heading'))}
+                title="切换当前行标题级别"
+                aria-label="标题级别"
+                aria-expanded={openMenu === 'heading'}
+                className={`${pillClass} h-[28px] px-2.5 gap-1 text-[12px] font-medium text-[var(--md-ink)] hover:bg-[var(--md-hover)] cursor-pointer transition-colors disabled:opacity-35 disabled:pointer-events-none`}
+              >
+                <span>{headingLabel}</span>
+                <ChevronDown className="w-3 h-3 text-[var(--md-muted)]" />
+              </button>
+              {openMenu === 'heading' && (
+                <div
+                  role="menu"
+                  style={{ boxShadow: 'var(--md-shadow)' }}
+                  className="animate-pop absolute right-0 top-[calc(100%+5px)] z-30 w-[164px] rounded-[11px] border border-[var(--md-line)] bg-[var(--md-elevated)] p-1 text-[12px]"
+                >
+                  {headingOptions.map((opt) => {
+                    const active = activeHeadingLevel === opt.level;
+                    return (
+                      <button
+                        key={opt.level}
+                        type="button"
+                        role="menuitem"
+                        onClick={() => runAndFocus((v) => setHeadingLevel(v, opt.level))}
+                        className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-[7px] cursor-pointer transition-colors ${
+                          active
+                            ? 'bg-[var(--md-tint)] text-[var(--md-accent)]'
+                            : 'text-[var(--md-ink)] hover:bg-[var(--md-hover)]'
+                        }`}
+                      >
+                        <span className={opt.sizeCls}>{opt.label}</span>
+                        <span className="flex items-center gap-1.5 font-mono text-[10.5px] text-[var(--md-muted)]">
+                          <span>{opt.tag}</span>
+                          {active && <Check className="w-3 h-3 text-[var(--md-accent)]" />}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* 2. Inline formatting pill (B / I / S / Code) */}
+            <div className={`${pillClass} h-[28px] px-0.5`}>
+              <button
+                type="button"
+                disabled={readOnly}
+                onClick={() => runAndFocus((v) => wrapOrToggle(v, '**', '**', '加粗文字'))}
+                title={`加粗 (${shortcutLabel('Mod+B')})`}
+                aria-label="加粗"
+                className={inlineBtnClass}
+              >
+                <Bold className="w-[13px] h-[13px]" />
+              </button>
+              <button
+                type="button"
+                disabled={readOnly}
+                onClick={() => runAndFocus((v) => wrapOrToggle(v, '*', '*', '斜体文字'))}
+                title={`斜体 (${shortcutLabel('Mod+I')})`}
+                aria-label="斜体"
+                className={inlineBtnClass}
+              >
+                <Italic className="w-[13px] h-[13px]" />
+              </button>
+              <button
+                type="button"
+                disabled={readOnly}
+                onClick={() => runAndFocus((v) => wrapOrToggle(v, '~~', '~~', '删除线'))}
+                title={`删除线 (${shortcutLabel('Mod+Shift+X')})`}
+                aria-label="删除线"
+                className={inlineBtnClass}
+              >
+                <Strikethrough className="w-[13px] h-[13px]" />
+              </button>
+              <button
+                type="button"
+                disabled={readOnly}
+                onClick={() => runAndFocus((v) => wrapOrToggle(v, '`', '`', 'code'))}
+                title={`行内代码 (${shortcutLabel('Mod+`')})`}
+                aria-label="行内代码"
+                className={inlineBtnClass}
+              >
+                <Code className="w-[13px] h-[13px]" />
+              </button>
+            </div>
+
+            {/* 3. Link single pill */}
+            <div className={`${pillClass} h-[28px]`}>
+              <button
+                type="button"
+                disabled={readOnly}
+                onClick={() => runAndFocus((v) => insertLink(v))}
+                title={`链接 (${shortcutLabel('Mod+K')})`}
+                aria-label="插入链接"
+                className="inline-flex items-center justify-center w-[28px] h-[26px] rounded-full text-[var(--md-secondary)] hover:text-[var(--md-ink)] hover:bg-[var(--md-hover)] cursor-pointer transition-colors disabled:opacity-35 disabled:pointer-events-none"
+              >
+                <Link2 className="w-[13.5px] h-[13.5px]" />
+              </button>
+            </div>
+
+            {/* 4. List dropdown pill */}
+            <div className="relative">
+              <button
+                type="button"
+                disabled={readOnly}
+                onClick={() => setOpenMenu((m) => (m === 'list' ? null : 'list'))}
+                title="切换列表格式"
+                aria-label="列表"
+                aria-expanded={openMenu === 'list'}
+                className={`${pillClass} h-[28px] px-2 gap-1 text-[var(--md-secondary)] hover:text-[var(--md-ink)] hover:bg-[var(--md-hover)] cursor-pointer transition-colors disabled:opacity-35 disabled:pointer-events-none`}
+              >
+                <List className="w-[13.5px] h-[13.5px]" />
+                <ChevronDown className="w-3 h-3 text-[var(--md-muted)]" />
+              </button>
+              {openMenu === 'list' && (
+                <div
+                  role="menu"
+                  style={{ boxShadow: 'var(--md-shadow)' }}
+                  className="animate-pop absolute right-0 top-[calc(100%+5px)] z-30 w-[144px] rounded-[11px] border border-[var(--md-line)] bg-[var(--md-elevated)] p-1 text-[12px]"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => runAndFocus((v) => toggleLinePrefix(v, '- '))}
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[7px] text-[var(--md-ink)] hover:bg-[var(--md-hover)] cursor-pointer transition-colors text-left"
+                  >
+                    <List className="w-3.5 h-3.5 text-[var(--md-muted)]" />
+                    <span>无序列表</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => runAndFocus((v) => toggleLinePrefix(v, '1. '))}
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[7px] text-[var(--md-ink)] hover:bg-[var(--md-hover)] cursor-pointer transition-colors text-left"
+                  >
+                    <ListOrdered className="w-3.5 h-3.5 text-[var(--md-muted)]" />
+                    <span>有序列表</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => runAndFocus((v) => toggleLinePrefix(v, '- [ ] '))}
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[7px] text-[var(--md-ink)] hover:bg-[var(--md-hover)] cursor-pointer transition-colors text-left"
+                  >
+                    <ListChecks className="w-3.5 h-3.5 text-[var(--md-muted)]" />
+                    <span>任务列表</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* 5. Insert dropdown pill (+) */}
+            <div className="relative">
+              <button
+                type="button"
+                disabled={readOnly}
+                onClick={() => setOpenMenu((m) => (m === 'insert' ? null : 'insert'))}
+                title="插入表格、引用、代码块或图片"
+                aria-label="插入内容"
+                aria-expanded={openMenu === 'insert'}
+                className={`${pillClass} h-[28px] px-2 gap-1 text-[var(--md-secondary)] hover:text-[var(--md-ink)] hover:bg-[var(--md-hover)] cursor-pointer transition-colors disabled:opacity-35 disabled:pointer-events-none`}
+              >
+                <Plus className="w-[14px] h-[14px]" />
+                <ChevronDown className="w-3 h-3 text-[var(--md-muted)]" />
+              </button>
+              {openMenu === 'insert' && (
+                <div
+                  role="menu"
+                  style={{ boxShadow: 'var(--md-shadow)' }}
+                  className="animate-pop absolute right-0 top-[calc(100%+5px)] z-30 w-[160px] rounded-[11px] border border-[var(--md-line)] bg-[var(--md-elevated)] p-1 text-[12px]"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() =>
+                      runAndFocus((v) =>
+                        insertBlockTemplate(v, '| 列 1 | 列 2 | 列 3 |\n| --- | --- | --- |\n| 内容 | 内容 | 内容 |')
+                      )
+                    }
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[7px] text-[var(--md-ink)] hover:bg-[var(--md-hover)] cursor-pointer transition-colors text-left"
+                  >
+                    <Table2 className="w-3.5 h-3.5 text-[var(--md-muted)]" />
+                    <span>表格</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => runAndFocus((v) => toggleLinePrefix(v, '> '))}
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[7px] text-[var(--md-ink)] hover:bg-[var(--md-hover)] cursor-pointer transition-colors text-left"
+                  >
+                    <Quote className="w-3.5 h-3.5 text-[var(--md-muted)]" />
+                    <span>引用块</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => runAndFocus((v) => wrapOrToggle(v, '```\n', '\n```', '代码'))}
+                    className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[7px] text-[var(--md-ink)] hover:bg-[var(--md-hover)] cursor-pointer transition-colors text-left"
+                  >
+                    <span className="flex items-center gap-2">
+                      <SquareCode className="w-3.5 h-3.5 text-[var(--md-muted)]" />
+                      <span>代码块</span>
+                    </span>
+                    <span className="font-mono text-[10px] text-[var(--md-muted)]">{shortcutLabel('Mod+Shift+K')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onInsertImage();
+                      viewRef.current?.focus();
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[7px] text-[var(--md-ink)] hover:bg-[var(--md-hover)] cursor-pointer transition-colors text-left"
+                  >
+                    <ImageIcon className="w-3.5 h-3.5 text-[var(--md-muted)]" />
+                    <span>插入图片</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => runAndFocus((v) => insertBlockTemplate(v, '---'))}
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[7px] text-[var(--md-ink)] hover:bg-[var(--md-hover)] cursor-pointer transition-colors text-left"
+                  >
+                    <Minus className="w-3.5 h-3.5 text-[var(--md-muted)]" />
+                    <span>分割线</span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </div>
 

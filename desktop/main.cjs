@@ -276,6 +276,8 @@ async function saveExisting(arg, expectedTarget) {
   });
 }
 
+const WIKI_SKIP_DIRS = new Set(['node_modules', '.git', '.svn', '.hg', '.idea', '.vscode', 'dist', 'build', 'release', 'assets']);
+
 const handlers = {
   async bootstrap() {
     const initialSettings = await store.get('settings', {});
@@ -479,8 +481,6 @@ const handlers = {
     }
     return target;
   },
-
-const WIKI_SKIP_DIRS = new Set(['node_modules', '.git', '.svn', '.hg', '.idea', '.vscode', 'dist', 'build', 'release', 'assets']);
 
   /**
    * Resolve a [[WikiLink]] target name to an absolute file path.
