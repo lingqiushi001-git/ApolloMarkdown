@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import type { AppSettings } from '../types';
 import { shortcutLabel } from '../lib/platform';
@@ -11,6 +11,21 @@ interface SettingsModalProps {
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, onUpdate, onClose }) => {
+  const [imageFolderInput, setImageFolderInput] = useState(settings.imageFolder);
+
+  useEffect(() => {
+    setImageFolderInput(settings.imageFolder);
+  }, [settings.imageFolder, open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   return (
@@ -131,11 +146,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, settings, on
             <div className="flex items-center gap-2">
               <input
                 type="text"
-                value={settings.imageFolder}
+                value={imageFolderInput}
                 placeholder="assets"
                 onChange={(e) => {
-                  const v = e.target.value.replace(/[/\\:*?"<>|]/g, '').slice(0, 64) || 'assets';
-                  onUpdate('imageFolder', v);
+                  const v = e.target.value.replace(/[/\\:*?"<>|]/g, '').slice(0, 64);
+                  setImageFolderInput(v);
+                  const trimmed = v.trim();
+                  if (trimmed && trimmed !== '.' && trimmed !== '..') {
+                    onUpdate('imageFolder', trimmed);
+                  }
+                }}
+                onBlur={() => {
+                  const trimmed = imageFolderInput.trim();
+                  const fallback = !trimmed || trimmed === '.' || trimmed === '..' ? 'assets' : trimmed;
+                  setImageFolderInput(fallback);
+                  if (fallback !== settings.imageFolder) onUpdate('imageFolder', fallback);
                 }}
                 className="flex-1 h-8 px-2.5 rounded-lg border border-[var(--md-line)] bg-[var(--md-bg)] text-[var(--md-ink)] text-[12.5px] font-mono focus:outline-none focus:border-[var(--md-accent)]"
               />

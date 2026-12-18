@@ -205,7 +205,7 @@ export const BreadcrumbBar: React.FC<BreadcrumbBarProps> = ({
                 <div
                   role="menu"
                   style={{ boxShadow: 'var(--md-shadow)' }}
-                  className="animate-pop absolute left-0 top-[calc(100%+4px)] z-40 min-w-[240px] max-w-[360px] max-h-[300px] overflow-y-auto rounded-[10px] border border-[var(--md-line)] bg-[var(--md-elevated)] p-1 text-[12px]"
+                  className="animate-pop absolute right-0 top-[calc(100%+4px)] z-40 min-w-[240px] max-w-[360px] max-h-[300px] overflow-y-auto rounded-[10px] border border-[var(--md-line)] bg-[var(--md-elevated)] p-1 text-[12px]"
                 >
                   {headings.map((h) => {
                     const isActive = h.id === activeHeadingId;

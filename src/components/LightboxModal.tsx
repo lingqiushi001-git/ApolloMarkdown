@@ -57,7 +57,7 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({ payload, onClose }
   return (
     <div
       ref={boxRef}
-      className="fixed inset-0 z-50 flex flex-col bg-black/75 backdrop-blur-xs select-none"
+      className="fixed inset-0 z-[80] flex flex-col bg-black/75 backdrop-blur-xs select-none"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}

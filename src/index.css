@@ -39,7 +39,7 @@ body,
   overflow: hidden;
   background: var(--md-bg);
   color: var(--md-ink);
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "Helvetica Neue", sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -166,8 +166,7 @@ body,
 }
 
 .prose .md-block {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 48px;
+  min-width: 0;
 }
 
 .prose h1,
@@ -333,7 +332,7 @@ body,
 }
 
 .prose .code-copy {
-  font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", "Microsoft YaHei UI", sans-serif;
   font-size: 11px;
   padding: 2px 8px;
   border-radius: 5px;

@@ -130,4 +130,50 @@ describe('desktop/files.cjs', () => {
       expect(resolved.startsWith(path.resolve(dir, 'assets') + path.sep)).toBe(true);
     }
   });
+
+  it('supports case-only rename on case-insensitive filesystems', async () => {
+    const dir = await makeTempDir();
+    const created = await files.createDocument(dir, 'readme.md', '# Case Test');
+    const renamed = await files.renameDocument(created.path, 'README.md');
+    expect(renamed.name).toBe('README.md');
+    expect(path.basename(renamed.path)).toBe('README.md');
+  });
+
+  it('rejects UNC paths, malformed file URLs, and symlink escapes in image and tree operations', async () => {
+    const rootDir = await makeTempDir();
+    const outsideDir = await makeTempDir();
+
+    expect(files.resolveImage(rootDir, '\\\\attacker.example\\share\\shot.png')).toBeNull();
+    expect(files.resolveImage(rootDir, '//attacker.example/share/shot.png')).toBeNull();
+    expect(files.resolveImage(rootDir, 'file://invalid-url/%zz')).toBeNull();
+
+    const outsidePng = path.join(outsideDir, 'secret.png');
+    await fs.writeFile(outsidePng, Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+    await fs.symlink(outsidePng, path.join(rootDir, 'escape.png'));
+    await fs.symlink(outsideDir, path.join(rootDir, 'linked-dir'));
+    await fs.writeFile(path.join(outsideDir, 'secret.md'), '# Secret');
+
+    const treeRes = await files.listTree(rootDir);
+    expect(treeRes.flatFiles).toEqual([]);
+
+    await expect(
+      files.transferDocument({
+        path: path.join(rootDir, 'doc.md'),
+        text: '![leak](escape.png)',
+        revision: 'rev',
+        destination: outsideDir,
+        name: 'out.md',
+        move: false,
+        allowedImageRoots: [await fs.realpath(rootDir)],
+      })
+    ).rejects.toMatchObject({ code: 'PERMISSION' });
+  });
+
+  it('prevents prepareExportTarget from overwriting source markdown documents', async () => {
+    const dir = await makeTempDir();
+    const doc = await files.createDocument(dir, 'source.md', '# Source');
+    await expect(
+      files.prepareExportTarget(doc.path, { protectedPaths: [doc.path] })
+    ).rejects.toMatchObject({ code: 'SOURCE' });
+  });
 });

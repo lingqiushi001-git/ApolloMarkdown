@@ -76,6 +76,28 @@ describe('breadcrumb helpers', () => {
       docLabel: '未命名',
       parentRelPrefix: null,
     });
+
+    const unixRoot = buildBreadcrumbSegments(
+      { path: '/notes/a.md', name: 'a.md', folder: '/notes' },
+      '/',
+      {}
+    );
+    expect(unixRoot).toEqual({
+      folders: [
+        { label: '/', relPrefix: '' },
+        { label: 'notes', relPrefix: 'notes' },
+      ],
+      docLabel: 'a',
+      parentRelPrefix: 'notes',
+    });
+
+    const winCase = buildBreadcrumbSegments(
+      { path: 'c:\\Vault\\sub\\doc.md', name: 'doc.md', folder: 'c:\\Vault\\sub' },
+      'C:\\vault',
+      { 'C:\\vault': 'Vault' }
+    );
+    expect(winCase.folders[0].label).toBe('Vault');
+    expect(winCase.parentRelPrefix).toBe('sub');
   });
 
   it('lists and sorts files under a prefix with direct children first', () => {

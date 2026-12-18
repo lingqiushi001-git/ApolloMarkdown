@@ -27,6 +27,7 @@ interface ReaderPaneProps {
   onChooseFolder: () => void;
   onOpenFile: () => void;
   onOpenDoc: (filePath: string) => void;
+  onRendered?: () => void;
 }
 
 export const ReaderPane = forwardRef<ReaderHandle, ReaderPaneProps>(
@@ -48,15 +49,18 @@ export const ReaderPane = forwardRef<ReaderHandle, ReaderPaneProps>(
       onChooseFolder,
       onOpenFile,
       onOpenDoc,
+      onRendered,
     },
     ref
   ) => {
     const scrollRef = useRef<HTMLDivElement>(null);
     const proseRef = useRef<HTMLElement>(null);
-    const suppressScrollRef = useRef(false);
+    const suppressUntilRef = useRef(0);
     const timerRef = useRef<number | null>(null);
     const localSearchQueryRef = useRef(localSearchQuery);
     localSearchQueryRef.current = localSearchQuery;
+    const onRenderedRef = useRef(onRendered);
+    onRenderedRef.current = onRendered;
     const [progress, setProgress] = useState(0);
 
     const frontMatter = useMemo<FrontMatter | null>(
@@ -90,12 +94,15 @@ export const ReaderPane = forwardRef<ReaderHandle, ReaderPaneProps>(
         );
         if (cancelled || !proseRef.current) return;
         onHeadingsChange(headings);
-        if (headings.length > 0 && (scrollRef.current?.scrollTop || 0) < 24) {
+        if (headings.length === 0) {
+          onActiveHeadingChange(null);
+        } else if ((scrollRef.current?.scrollTop || 0) < 24) {
           onActiveHeadingChange(headings[0].id);
         }
         if (localSearchQueryRef.current) {
           applySearchHighlights(proseRef.current, localSearchQueryRef.current);
         }
+        onRenderedRef.current?.();
       }, delay);
 
       return () => {
@@ -141,7 +148,7 @@ export const ReaderPane = forwardRef<ReaderHandle, ReaderPaneProps>(
           }
           onActiveHeadingChange(activeId);
 
-          if (!suppressScrollRef.current && onScrollLine) {
+          if (performance.now() >= suppressUntilRef.current && onScrollLine) {
             const blocks = proseRef.current.querySelectorAll<HTMLElement>('.md-block[data-line]');
             for (const b of blocks) {
               const rect = b.getBoundingClientRect();
@@ -183,12 +190,9 @@ export const ReaderPane = forwardRef<ReaderHandle, ReaderPaneProps>(
         const span = Math.max(1, endLine - startLine + 1);
         const frac = Math.max(0, Math.min(1, (targetLine - startLine) / span));
 
-        suppressScrollRef.current = true;
+        suppressUntilRef.current = performance.now() + 140;
         const top = target.offsetTop + frac * target.offsetHeight - 16;
         container.scrollTop = Math.max(0, top);
-        requestAnimationFrame(() => {
-          suppressScrollRef.current = false;
-        });
       },
       getLineAtTop() {
         const container = scrollRef.current;
@@ -238,9 +242,25 @@ export const ReaderPane = forwardRef<ReaderHandle, ReaderPaneProps>(
       }
       const href = a.getAttribute('href') || '';
       if (href.startsWith('#') && proseRef.current) {
-        const id = decodeURIComponent(href.slice(1));
+        let id: string;
+        try {
+          id = decodeURIComponent(href.slice(1));
+        } catch {
+          return;
+        }
         if (id) {
-          const anchorTarget = proseRef.current.querySelector(`#${CSS.escape(id)}`);
+          let anchorTarget = proseRef.current.querySelector(`#${CSS.escape(id)}`);
+          if (!anchorTarget) {
+            const needle = id.trim().toLowerCase();
+            for (const h of proseRef.current.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+              const text = (h.textContent || '').trim().toLowerCase();
+              const slug = text.replace(/\s+/g, '-');
+              if (text === needle || slug === needle) {
+                anchorTarget = h;
+                break;
+              }
+            }
+          }
           anchorTarget?.scrollIntoView({ behavior: 'smooth', block: 'start' });
         }
         return;
@@ -335,7 +355,7 @@ export const ReaderPane = forwardRef<ReaderHandle, ReaderPaneProps>(
           />
         </div>
 
-        <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto scroll-smooth">
+        <div ref={scrollRef} className="relative flex-1 min-h-0 overflow-y-auto">
           {frontMatter && (
             <div
               className={`prose ${adaptiveWidth ? 'adaptive-width' : ''}`}
@@ -374,9 +394,9 @@ export const ReaderPane = forwardRef<ReaderHandle, ReaderPaneProps>(
                 )}
                 {Array.isArray(frontMatter.tags) && frontMatter.tags.length > 0 && (
                   <div className="flex flex-wrap gap-1 pt-0.5">
-                    {frontMatter.tags.map((tag) => (
+                    {frontMatter.tags.map((tag, idx) => (
                       <span
-                        key={tag}
+                        key={`${tag}-${idx}`}
                         className="px-1.5 py-px rounded-md text-[11px] bg-[var(--md-hover)] text-[var(--md-secondary)]"
                       >
                         #{tag}

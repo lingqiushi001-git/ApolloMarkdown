@@ -1,6 +1,7 @@
 import { Marked, type Token } from 'marked';
 import DOMPurify from 'dompurify';
 import type { FrontMatter, HeadingItem } from '../types';
+import { escapeHtml, escapeRegExp } from './pathUtils';
 
 // ---------------------------------------------------------------------------
 // YAML Front Matter parser
@@ -35,8 +36,8 @@ function splitFrontMatter(text: string): { frontMatter: FrontMatter; body: strin
   for (const rawLine of block.split('\n')) {
     const line = rawLine.trimEnd();
     // List item continuation
-    if (currentKey && /^\s+-\s+/.test(line)) {
-      listItems.push(line.replace(/^\s+-\s+/, '').replace(/^['"]|['"]$/g, ''));
+    if (currentKey && /^\s*-\s+/.test(line)) {
+      listItems.push(line.replace(/^\s*-\s+/, '').replace(/^['"]|['"]$/g, ''));
       continue;
     }
     // Flush pending list
@@ -83,6 +84,16 @@ let mermaidInstance: typeof import('mermaid').default | null = null;
 let hljsInstance: typeof import('highlight.js/lib/common').default | null = null;
 let katexRenderFn: ((elem: HTMLElement, options?: Record<string, unknown>) => void) | null = null;
 let diagramCounter = 0;
+let mermaidQueue: Promise<void> = Promise.resolve();
+
+function runMermaidSerialized<T>(fn: () => Promise<T>): Promise<T> {
+  const next = mermaidQueue.then(fn, fn);
+  mermaidQueue = next.then(
+    () => undefined,
+    () => undefined
+  );
+  return next;
+}
 
 const CALLOUT_META: Record<string, { label: string; cls: string }> = {
   NOTE: { label: '说明 · NOTE', cls: 'callout-note' },
@@ -91,10 +102,6 @@ const CALLOUT_META: Record<string, { label: string; cls: string }> = {
   WARNING: { label: '注意 · WARNING', cls: 'callout-warning' },
   CAUTION: { label: '警告 · CAUTION', cls: 'callout-caution' },
 };
-
-function escapeHtml(s: string): string {
-  return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] || c));
-}
 
 function countLines(s: string): number {
   let n = 0;
@@ -154,13 +161,17 @@ export function extractHeadingsFast(text: string): HeadingItem[] {
  * ignoring fenced code blocks.
  */
 export function toggleTaskCheckboxInMarkdown(text: string, targetIndex: number): string {
-  const lines = text.split('\n');
+  const hasCrlf = /\r\n/.test(text);
+  const normalized = text.replace(/\r\n/g, '\n');
+  const fm = splitFrontMatter(normalized);
+  const startLine = fm ? fm.lineOffset : 0;
+  const lines = normalized.split('\n');
   let inFence = false;
   let fenceChar = '';
   let fenceLen = 0;
   let idx = 0;
 
-  for (let i = 0; i < lines.length; i++) {
+  for (let i = startLine; i < lines.length; i++) {
     const line = lines[i];
     const fenceMatch = /^ {0,3}(`{3,}|~{3,})/.exec(line);
     if (fenceMatch) {
@@ -181,12 +192,13 @@ export function toggleTaskCheckboxInMarkdown(text: string, targetIndex: number):
     }
     if (inFence) continue;
 
-    const taskMatch = /^(\s*(?:[-*+]|\d+\.)\s+\[)([ xX])(\]\s+)/.exec(line);
+    const taskMatch = /^((?:\s*>)*\s*(?:[-*+]|\d+\.)\s+\[)([ xX])(\](?:[ \t]|$))/.exec(line);
     if (taskMatch) {
       if (idx === targetIndex) {
         const nextMark = taskMatch[2] === ' ' ? 'x' : ' ';
         lines[i] = taskMatch[1] + nextMark + taskMatch[3] + line.slice(taskMatch[0].length);
-        return lines.join('\n');
+        const joined = lines.join('\n');
+        return hasCrlf ? joined.replace(/\n/g, '\r\n') : joined;
       }
       idx++;
     }
@@ -262,11 +274,13 @@ const wikiLinkExtension: Parameters<InstanceType<typeof Marked>['use']>[0] = {
       tokenizer(src: string) {
         const match = WIKI_LINK_RE.exec(src);
         if (!match) return undefined;
+        const target = match[1].trim();
+        if (!target) return undefined;
         return {
           type: 'wikiLink',
           raw: match[0],
-          target: match[1].trim(),
-          display: match[2]?.trim() || match[1].trim(),
+          target,
+          display: match[2]?.trim() || target,
           tokens: [],
         };
       },
@@ -331,6 +345,7 @@ function renderSingleBlockHtml(token: Token, headingId?: string): string {
     FORBID_TAGS: ['style', 'form', 'button', 'textarea', 'iframe', 'object', 'embed', 'video', 'audio'],
     FORBID_ATTR: ['style', 'data-line', 'data-end-line'],
     ALLOW_DATA_ATTR: true,
+    SANITIZE_NAMED_PROPS: true,
   });
 }
 
@@ -340,7 +355,7 @@ async function enhanceBlockElement(
   docInfo: { id: string; path: string | null },
   dark: boolean,
   isStale: () => boolean
-): Promise<void> {
+): Promise<boolean> {
   // Rewrite local images to a-image:// protocol
   for (const img of el.querySelectorAll('img')) {
     const src = img.getAttribute('src') || '';
@@ -357,20 +372,20 @@ async function enhanceBlockElement(
 
   // Enable interactive task checkboxes & mark parent list item
   for (const input of el.querySelectorAll('input')) {
-    if (input.type === 'checkbox') {
+    const li = input.closest('li');
+    if (input.type === 'checkbox' && li) {
       input.disabled = false;
       input.classList.add('task-checkbox');
-      const li = input.closest('li');
-      if (li) {
-        li.classList.add('task-item');
-        li.classList.toggle('done', input.checked);
-      }
+      li.classList.add('task-item');
+      li.classList.toggle('done', input.checked);
     } else {
       input.remove();
     }
   }
 
+  let complete = true;
   const markIncomplete = () => {
+    complete = false;
     delete el.dataset.blockKey;
   };
 
@@ -392,11 +407,13 @@ async function enhanceBlockElement(
         btn.type = 'button';
         btn.textContent = '复制代码';
         btn.onclick = async () => {
-          await navigator.clipboard.writeText(codeEl.textContent || '');
-          btn.textContent = '已复制';
-          setTimeout(() => {
-            btn.textContent = '复制代码';
-          }, 1400);
+          try {
+            await navigator.clipboard.writeText(codeEl.textContent || '');
+            btn.textContent = '已复制';
+            setTimeout(() => {
+              btn.textContent = '复制代码';
+            }, 1400);
+          } catch {}
         };
         head.appendChild(btn);
       }
@@ -464,13 +481,14 @@ async function enhanceBlockElement(
             codeEl.parentElement?.replaceWith(fig);
           } else {
             try {
-              const mermaid = await getMermaid(dark);
-              if (isStale()) {
-                markIncomplete();
-                return;
-              }
-              const { svg: rendered } = await mermaid.render(`diagram-${++diagramCounter}`, src);
-              if (isStale()) {
+              const rendered = await runMermaidSerialized(async () => {
+                if (isStale()) return null;
+                const mermaid = await getMermaid(dark);
+                if (isStale()) return null;
+                const res = await mermaid.render(`diagram-${++diagramCounter}`, src);
+                return res.svg;
+              });
+              if (!rendered || isStale()) {
                 markIncomplete();
                 return;
               }
@@ -478,6 +496,7 @@ async function enhanceBlockElement(
                 USE_PROFILES: { svg: true, svgFilters: true },
                 ADD_TAGS: ['foreignObject'],
                 ADD_ATTR: ['xmlns'],
+                SANITIZE_NAMED_PROPS: true,
               });
               if (mermaidCache.size >= 120) {
                 const firstKey = mermaidCache.keys().next().value;
@@ -502,7 +521,9 @@ async function enhanceBlockElement(
     );
   }
 
-  await Promise.allSettled(tasks);
+  const results = await Promise.allSettled(tasks);
+  if (results.some((r) => r.status === 'rejected')) complete = false;
+  return complete;
 }
 
 const renderVersions = new WeakMap<HTMLElement, number>();
@@ -536,26 +557,34 @@ export async function renderMarkdownIncremental(
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i];
     const headingId = b.token.type === 'heading' ? headings[headingCursor++]?.id : undefined;
-    const blockKey = `${docInfo.path || docInfo.id}|${dark ? 'd' : 'l'}|${headingId || ''}|${b.raw}`;
+    const blockKey = `${docInfo.path || docInfo.id}|${dark ? 'd' : 'l'}|${b.raw}`;
 
     const bucket = existingByKey.get(blockKey);
     const existing = bucket?.shift();
     if (existing) {
       existing.dataset.line = String(b.line);
       existing.dataset.endLine = String(b.endLine);
+      if (headingId) {
+        existing.querySelector('h1,h2,h3,h4,h5,h6')?.setAttribute('id', headingId);
+      }
       nextNodes.push(existing);
       continue;
     }
 
     const wrapper = document.createElement('div');
     wrapper.className = 'md-block';
-    wrapper.dataset.blockKey = blockKey;
     wrapper.dataset.line = String(b.line);
     wrapper.dataset.endLine = String(b.endLine);
     wrapper.innerHTML = renderSingleBlockHtml(b.token, headingId);
     nextNodes.push(wrapper);
 
-    enhanceQueue.push(enhanceBlockElement(wrapper, b.raw, docInfo, dark, isStale));
+    enhanceQueue.push(
+      enhanceBlockElement(wrapper, b.raw, docInfo, dark, isStale).then((completed) => {
+        if (completed && !isStale()) {
+          wrapper.dataset.blockKey = blockKey;
+        }
+      })
+    );
   }
 
   for (let i = 0; i < nextNodes.length; i++) {
@@ -590,7 +619,7 @@ export function applySearchHighlights(container: HTMLElement, query: string): vo
   const q = query.trim();
   if (!q) return;
 
-  const lowerQ = q.toLocaleLowerCase();
+  const re = new RegExp(escapeRegExp(q), 'giu');
   const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
       return node.parentElement?.closest('.katex,.mermaid,button,.code-head')
@@ -603,20 +632,27 @@ export function applySearchHighlights(container: HTMLElement, query: string): vo
   while (walker.nextNode()) nodes.push(walker.currentNode as Text);
 
   for (const node of nodes) {
-    let text = node.textContent || '';
-    let idx = text.toLocaleLowerCase().indexOf(lowerQ);
-    if (idx < 0) continue;
+    const text = node.textContent || '';
+    re.lastIndex = 0;
+    let match = re.exec(text);
+    if (!match) continue;
     const frag = document.createDocumentFragment();
-    while (idx >= 0) {
-      frag.append(document.createTextNode(text.slice(0, idx)));
+    let lastIdx = 0;
+    while (match) {
+      if (match.index > lastIdx) {
+        frag.append(document.createTextNode(text.slice(lastIdx, match.index)));
+      }
       const mark = document.createElement('mark');
       mark.dataset.search = 'true';
-      mark.textContent = text.slice(idx, idx + q.length);
+      mark.textContent = match[0];
       frag.append(mark);
-      text = text.slice(idx + q.length);
-      idx = text.toLocaleLowerCase().indexOf(lowerQ);
+      lastIdx = match.index + match[0].length;
+      if (match[0].length === 0) break;
+      match = re.exec(text);
     }
-    frag.append(document.createTextNode(text));
+    if (lastIdx < text.length) {
+      frag.append(document.createTextNode(text.slice(lastIdx)));
+    }
     node.replaceWith(frag);
   }
 }

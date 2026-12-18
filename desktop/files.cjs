@@ -62,18 +62,11 @@ async function statDocument(file) {
   }
 }
 
-async function listFolder(dir) {
-  const items = await fs.readdir(dir, { withFileTypes: true });
-  return items
-    .filter((d) => d.isFile() && markdown(d.name))
-    .map((d) => ({ name: d.name, path: path.join(dir, d.name) }))
-    .sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN', { numeric: true }));
-}
-
 const SKIP_DIRS = new Set(['node_modules', '.git', '.svn', '.hg', '.idea', '.vscode', 'dist', 'build', 'release']);
 
-async function listTree(rootDir, { maxDepth = 5, maxFiles = 2000 } = {}) {
+async function listTree(rootDir, { maxDepth = 5, maxFiles = 2000, imageFolder = 'assets' } = {}) {
   const rootReal = await fs.realpath(rootDir);
+  const customImageFolder = sanitizeImageFolder(imageFolder);
   const flatFiles = [];
   let count = 0;
 
@@ -98,8 +91,8 @@ async function listTree(rootDir, { maxDepth = 5, maxFiles = 2000 } = {}) {
           const realSub = await fs.realpath(fullPath);
           if (!within(rootReal, realSub)) continue;
           const children = await walk(realSub, depth + 1);
-          // Skip empty 'assets' directories that have no markdown files
-          if (d.name === 'assets' && children.length === 0) continue;
+          // Skip empty image directories that have no markdown files
+          if ((d.name === 'assets' || d.name === customImageFolder) && children.length === 0) continue;
           folders.push({
             kind: 'folder',
             name: d.name,
@@ -206,6 +199,48 @@ async function prepareSaveTarget(file) {
   return target;
 }
 
+async function linkExclusive(tmp, target, bytes, mode = 0o600, captureIdentity = false) {
+  try {
+    await fs.link(tmp, target);
+    return null;
+  } catch (error) {
+    if (!['ENOTSUP', 'EXDEV', 'EPERM'].includes(error.code)) throw error;
+    try {
+      await fs.lstat(target);
+      const exists = new Error('Target already exists');
+      exists.code = 'EEXIST';
+      throw exists;
+    } catch (statErr) {
+      if (statErr.code !== 'ENOENT') throw statErr;
+    }
+    const handle = await fs.open(target, 'wx', mode);
+    let published = null;
+    try {
+      await handle.writeFile(bytes);
+      await handle.sync();
+      if (captureIdentity) published = await handle.stat();
+    } finally {
+      await handle.close();
+    }
+    return published;
+  }
+}
+
+async function renameWithRetry(src, dest) {
+  const delays = [40, 80, 160];
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await fs.rename(src, dest);
+      return;
+    } catch (error) {
+      if (process.platform !== 'win32' || !['EPERM', 'EBUSY', 'EACCES'].includes(error.code) || attempt >= delays.length) {
+        throw error;
+      }
+      await new Promise((r) => setTimeout(r, delays[attempt]));
+    }
+  }
+}
+
 async function atomicWrite(file, bytes, { exclusive = false, revision, captureIdentity = false, saveTarget } = {}) {
   const tmp = path.join(
     saveTarget?.parent || path.dirname(file),
@@ -223,7 +258,8 @@ async function atomicWrite(file, bytes, { exclusive = false, revision, captureId
         await h.close();
       }
       try {
-        await fs.link(tmp, file);
+        const fallbackPublished = await linkExclusive(tmp, file, bytes, 0o600, captureIdentity);
+        if (fallbackPublished) published = fallbackPublished;
       } catch (error) {
         if (error.code === 'EEXIST') throw problem('EXISTS', '目标文件已存在，请更换名称');
         throw error;
@@ -249,7 +285,7 @@ async function atomicWrite(file, bytes, { exclusive = false, revision, captureId
     if (revision !== undefined) await checkRevision(file, revision);
     await checkSaveTarget(saveTarget);
     if (!sameFileState(staged, await fs.lstat(tmp))) throw saveChanged();
-    await fs.rename(tmp, file);
+    await renameWithRetry(tmp, file);
   } finally {
     if (owned) {
       try {
@@ -310,15 +346,29 @@ async function renameDocument(file, newName) {
   const dir = path.dirname(realSource);
   const target = path.join(dir, clean);
   if (target === realSource) return readDocument(realSource);
-  await fs.access(target).then(
-    () => {
+  let caseOnlyRename = false;
+  try {
+    await fs.access(target);
+    const [srcStat, dstStat] = await Promise.all([fs.lstat(realSource), fs.lstat(target)]);
+    if (!sameEntry(srcStat, dstStat) || realSource.toLowerCase() !== target.toLowerCase()) {
       throw problem('EXISTS', '目标名称已存在，请更换名称');
-    },
-    (e) => {
-      if (e.code !== 'ENOENT') throw e;
     }
-  );
-  await fs.rename(realSource, target);
+    caseOnlyRename = true;
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e;
+  }
+  if (caseOnlyRename) {
+    const temp = path.join(dir, '.' + path.basename(realSource) + '.' + crypto.randomUUID() + '.case.tmp');
+    await fs.rename(realSource, temp);
+    try {
+      await fs.rename(temp, target);
+    } catch (err) {
+      await fs.rename(temp, realSource).catch(() => {});
+      throw err;
+    }
+  } else {
+    await fs.rename(realSource, target);
+  }
   return readDocument(target);
 }
 
@@ -402,10 +452,10 @@ async function writeExport(target, bytes) {
     if (previous ? !current || !sameEntry(previous, current) || previous.revision !== current.revision : current) {
       throw changed();
     }
-    if (previous) await fs.rename(temporary, target.path);
+    if (previous) await renameWithRetry(temporary, target.path);
     else {
       try {
-        await fs.link(temporary, target.path);
+        await linkExclusive(temporary, target.path, bytes, 0o600);
       } catch (error) {
         if (error.code === 'EEXIST') throw changed();
         throw error;
@@ -459,14 +509,22 @@ function imageReferences(text) {
 }
 
 function resolveImage(base, url) {
-  if (/^(https?:|data:|blob:|\/\/|#)/i.test(url)) return null;
-  if (/^file:/i.test(url)) return fileURLToPath(url);
+  if (typeof url !== 'string' || /^(https?:|data:|blob:|\/\/|\\\\|#)/i.test(url)) return null;
+  if (/^file:/i.test(url)) {
+    try {
+      const resolved = fileURLToPath(url);
+      return resolved.startsWith('\\\\') ? null : resolved;
+    } catch {
+      return null;
+    }
+  }
   if (/^[a-z][a-z0-9+.-]*:/i.test(url) && !path.win32.isAbsolute(url)) return null;
   let clean = url.split(/[?#]/)[0];
   try {
     clean = decodeURIComponent(clean);
   } catch {}
   clean = clean.replace(/\\([ ()])/g, '$1').replace(/&amp;/g, '&');
+  if (clean.startsWith('\\\\') || clean.startsWith('//')) return null;
   return path.resolve(base, clean);
 }
 
@@ -492,12 +550,36 @@ async function collectImages(file, text, allowedRoots, fixedBase = false) {
   const refs = imageReferences(text);
   const images = [];
   let permitted;
+  let realBase = null;
+  if (base) {
+    try {
+      realBase = await fs.realpath(base);
+    } catch {
+      realBase = null;
+    }
+  }
   for (const ref of refs) {
-    if (!base && !/^(https?:|data:|blob:|\/\/|#)/i.test(ref.url)) {
+    if (!base && !/^(https?:|data:|blob:|\/\/|\\\\|#)/i.test(ref.url)) {
       throw problem('MISSING_IMAGE', '未命名草稿中的本地图片需要先保存文档');
     }
-    const local = resolveImage(base || '.', ref.url);
+    const resolveBase =
+      !fixedBase && realBase && !/^file:/i.test(ref.url) && !path.isAbsolute(ref.url) && !path.win32.isAbsolute(ref.url)
+        ? realBase
+        : base || '.';
+    const local = resolveImage(resolveBase, ref.url);
     if (!local) continue;
+    if (fixedBase && !/^file:/i.test(ref.url) && !path.isAbsolute(ref.url) && !path.win32.isAbsolute(ref.url)) {
+      if (!realBase || path.relative(base, realBase) !== '') {
+        throw problem('PERMISSION', '原图片基目录已指向其他位置，未采用其他目录的同名图片');
+      }
+    }
+    if (!permitted) {
+      const candidates = allowedRoots === undefined ? (realBase ? [realBase] : []) : allowedRoots;
+      permitted = await stableImageRoots(candidates);
+    }
+    if (!permitted.some((root) => within(root, local))) {
+      throw problem('PERMISSION', '图片目录未授权或位置已变化：' + ref.url + '。请先通过打开操作授权原图片目录，当前内容已保留。');
+    }
     let real;
     try {
       real = await fs.realpath(local);
@@ -506,20 +588,6 @@ async function collectImages(file, text, allowedRoots, fixedBase = false) {
         ['EACCES', 'EPERM'].includes(error.code) ? 'PERMISSION' : 'MISSING_IMAGE',
         '无法读取图片：' + ref.url + '。另存或移动未完成，当前内容已保留。'
       );
-    }
-    if (fixedBase && !/^file:/i.test(ref.url) && !path.isAbsolute(ref.url) && !path.win32.isAbsolute(ref.url)) {
-      try {
-        if (path.relative(base, await fs.realpath(base)) !== '') {
-          throw problem('PERMISSION', '原图片基目录已指向其他位置，未采用其他目录的同名图片');
-        }
-      } catch (error) {
-        if (error.code === 'PERMISSION') throw error;
-        throw problem('PERMISSION', '原图片基目录无法验证，当前内容已保留');
-      }
-    }
-    if (!permitted) {
-      const candidates = allowedRoots === undefined ? (base ? [await fs.realpath(base)] : []) : allowedRoots;
-      permitted = await stableImageRoots(candidates);
     }
     if (!permitted.some((root) => within(root, real))) {
       throw problem('PERMISSION', '图片目录未授权或位置已变化：' + ref.url + '。请先通过打开操作授权原图片目录，当前内容已保留。');
@@ -567,7 +635,7 @@ async function writeImageAsset(target, bytes) {
       await handle.close();
     }
     try {
-      await fs.link(temporary, target);
+      await linkExclusive(temporary, target, bytes, 0o600);
     } catch (error) {
       if (error.code !== 'EEXIST') throw error;
       if (!(await existing())) throw problem('CONFLICT', '目标图片在写入期间发生变化，请重试');
@@ -704,21 +772,34 @@ async function importImage(dir, { bytes, name }, imageFolder = 'assets') {
   }
   // Sanitize the image sub-folder name: single relative path segment only
   const folderName = sanitizeImageFolder(imageFolder);
-  const assetsDir = path.join(dir, folderName);
+  const realDir = await fs.realpath(dir);
+  const assetsDir = path.join(realDir, folderName);
+  try {
+    const existingStat = await fs.lstat(assetsDir);
+    if (existingStat.isSymbolicLink() || !existingStat.isDirectory()) {
+      const realExisting = await fs.realpath(assetsDir).catch(() => null);
+      if (!realExisting || !within(realDir, realExisting)) {
+        throw problem('PERMISSION', '图片目录不能指向其他文件夹');
+      }
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
   await fs.mkdir(assetsDir, { recursive: true });
-  if (!within(await fs.realpath(dir), await fs.realpath(assetsDir)) || path.resolve(assetsDir) === path.resolve(dir)) {
+  const realAssetsDir = await fs.realpath(assetsDir);
+  if (!within(realDir, realAssetsDir) || path.resolve(realAssetsDir) === path.resolve(realDir)) {
     throw problem('PERMISSION', '图片目录不能指向其他文件夹');
   }
-  const target = path.join(assetsDir, hash(buffer) + ext);
+  const target = path.join(realAssetsDir, hash(buffer) + ext);
   await writeImageAsset(target, buffer);
   return folderName + '/' + path.basename(target);
 }
 
 module.exports = {
+  SKIP_DIRS,
   stableImageRoots,
   readDocument,
   statDocument,
-  listFolder,
   listTree,
   saveDocument,
   prepareSaveTarget,

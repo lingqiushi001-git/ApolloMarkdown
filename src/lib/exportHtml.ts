@@ -1,6 +1,7 @@
-import type { AppSettings, DocTab } from '../types';
+import type { AppSettings, DocTab, FrontMatter } from '../types';
 import { ipc } from './desktop';
-import { renderMarkdownIncremental } from './markdown';
+import { parseFrontMatter, renderMarkdownIncremental } from './markdown';
+import { escapeHtml } from './pathUtils';
 import { getCodeFontFamily, getReadingFontFamily, isDarkSurface, resolveAccentColors, resolveSurfaceColors } from './themes';
 
 interface WordRun {
@@ -27,10 +28,28 @@ interface WordBlock {
   rows?: WordTableCell[][];
   code?: boolean;
   quote?: boolean;
+  indent?: number;
 }
 
-function escapeHtml(s: string): string {
-  return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] || c));
+function renderFrontMatterHtml(fm: FrontMatter): string {
+  const parts: string[] = [];
+  if (fm.title) {
+    parts.push(`<div class="fm-title">${escapeHtml(String(fm.title))}</div>`);
+  }
+  const meta: string[] = [];
+  if (fm.author) meta.push(`<span>作者 ${escapeHtml(String(fm.author))}</span>`);
+  if (fm.date) meta.push(`<span>日期 ${escapeHtml(String(fm.date))}</span>`);
+  if (fm.status) meta.push(`<span class="fm-status">${escapeHtml(String(fm.status))}</span>`);
+  if (meta.length) parts.push(`<div class="fm-meta">${meta.join(' · ')}</div>`);
+  if (fm.description) {
+    parts.push(`<div class="fm-desc">${escapeHtml(String(fm.description))}</div>`);
+  }
+  if (Array.isArray(fm.tags) && fm.tags.length > 0) {
+    parts.push(
+      `<div class="fm-tags">${fm.tags.map((t) => `<span class="fm-tag">#${escapeHtml(String(t))}</span>`).join('')}</div>`
+    );
+  }
+  return parts.length ? `<div class="export-fm">${parts.join('')}</div>` : '';
 }
 
 async function svgToPngData(svg: SVGSVGElement, background = '#ffffff'): Promise<{ image: string; width: number; height: number }> {
@@ -89,13 +108,14 @@ function collectRuns(root: Node, initialStyle: Partial<WordRun> = {}): WordRun[]
     if (tag === 'IMG') {
       const img = el as HTMLImageElement;
       let src = img.src;
-      if (!/^data:image\/(png|jpeg|gif|bmp);base64,/.test(src)) {
+      const oversized = img.naturalWidth > 1920 || img.naturalHeight > 1920;
+      if (!/^data:image\/(png|jpeg|gif|bmp);base64,/.test(src) || oversized) {
         const canvas = document.createElement('canvas');
-        const scale = Math.min(1, 2400 / Math.max(1, img.naturalWidth, img.naturalHeight));
+        const scale = Math.min(1, 1920 / Math.max(1, img.naturalWidth, img.naturalHeight));
         canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
         canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
         canvas.getContext('2d')?.drawImage(img, 0, 0, canvas.width, canvas.height);
-        src = canvas.toDataURL('image/png');
+        src = canvas.toDataURL(/^data:image\/jpeg/i.test(src) ? 'image/jpeg' : 'image/png', 0.9);
       }
       runs.push({ image: src, width: img.naturalWidth, height: img.naturalHeight });
       return;
@@ -122,11 +142,14 @@ export async function buildExportPayload(doc: DocTab, settings: AppSettings): Pr
     const fontFamily = getReadingFontFamily(settings.font);
     const codeFontFamily = getCodeFontFamily(settings.codeFont);
 
+    const fm = parseFrontMatter(doc.text);
+    const fmHtml = fm ? renderFrontMatterHtml(fm) : '';
+
     await renderMarkdownIncremental(article, doc.text, { id: doc.id, path: doc.path }, dark);
 
     for (const btn of article.querySelectorAll('button')) btn.remove();
 
-    for (const img of article.querySelectorAll('img')) {
+    for (const img of [...article.querySelectorAll('img')]) {
       const src = img.getAttribute('src') || '';
       if (src.startsWith('a-image:')) {
         const u = new URL(src);
@@ -136,7 +159,11 @@ export async function buildExportPayload(doc: DocTab, settings: AppSettings): Pr
           src: u.searchParams.get('src'),
         });
       } else if (/^https?:/i.test(src)) {
-        throw new Error('导出暂不包含远程图片，请先将图片保存到文档文件夹后插入。');
+        const note = document.createElement('span');
+        note.className = 'broken-image';
+        note.textContent = `远程图片（未内联）：${img.alt || src}`;
+        img.replaceWith(note);
+        continue;
       }
       img.removeAttribute('loading');
     }
@@ -151,6 +178,48 @@ export async function buildExportPayload(doc: DocTab, settings: AppSettings): Pr
 
     // Flatten .md-block wrappers for Word conversion
     const blocks: WordBlock[] = [];
+    if (fm) {
+      if (fm.title) blocks.push({ type: 'heading', level: 1, runs: [{ text: String(fm.title) }] });
+      const metaLine = [
+        fm.author ? `作者：${fm.author}` : '',
+        fm.date ? `日期：${fm.date}` : '',
+        fm.status ? `状态：${fm.status}` : '',
+      ]
+        .filter(Boolean)
+        .join('  |  ');
+      if (metaLine) blocks.push({ type: 'paragraph', runs: [{ text: metaLine, italics: true }] });
+      if (fm.description) blocks.push({ type: 'paragraph', runs: [{ text: String(fm.description) }] });
+      if (Array.isArray(fm.tags) && fm.tags.length) {
+        blocks.push({ type: 'paragraph', runs: [{ text: fm.tags.map((t) => `#${t}`).join('  ') }] });
+      }
+    }
+
+    const pushListItems = (listEl: Element, ordered: boolean, indentLevel: number) => {
+      let itemIndex = 0;
+      for (const li of listEl.children) {
+        if (li.tagName !== 'LI') continue;
+        itemIndex++;
+        const clone = li.cloneNode(true) as HTMLElement;
+        for (const sub of [...clone.querySelectorAll('ul, ol')]) {
+          if (sub.parentElement === clone || sub.closest('li') === clone) sub.remove();
+        }
+        const prefix = ordered ? `${itemIndex}. ` : '• ';
+        const liRuns = collectRuns(clone);
+        if (liRuns.length > 0) {
+          blocks.push({
+            type: 'paragraph',
+            runs: [{ text: prefix }, ...liRuns],
+            indent: indentLevel,
+          });
+        }
+        for (const child of li.children) {
+          if (child.tagName === 'UL' || child.tagName === 'OL') {
+            pushListItems(child, child.tagName === 'OL', indentLevel + 1);
+          }
+        }
+      }
+    };
+
     const topElements: Element[] = [];
     for (const wrapper of article.children) {
       if (wrapper.classList.contains('md-block')) {
@@ -185,13 +254,7 @@ export async function buildExportPayload(doc: DocTab, settings: AppSettings): Pr
           ),
         });
       } else if (tag === 'UL' || tag === 'OL') {
-        const children = [...targetEl.children];
-        children.forEach((li, idx) => {
-          blocks.push({
-            type: 'paragraph',
-            runs: [{ text: tag === 'UL' ? '• ' : `${idx + 1}. ` }, ...collectRuns(li)],
-          });
-        });
+        pushListItems(targetEl, tag === 'OL', 0);
       } else if (tag === 'FIGURE' && targetEl.querySelector('svg')) {
         try {
           const png = await svgToPngData(targetEl.querySelector('svg')!, surface.bg);
@@ -199,12 +262,27 @@ export async function buildExportPayload(doc: DocTab, settings: AppSettings): Pr
         } catch {
           blocks.push({ type: 'paragraph', runs: [{ text: '[流程图] ' + (targetEl.textContent || '').trim() }] });
         }
+      } else if (tag === 'BLOCKQUOTE' || targetEl.classList.contains('callout')) {
+        const quoteChildren = targetEl.classList.contains('callout')
+          ? [
+              ...targetEl.querySelectorAll('.callout-title'),
+              ...(targetEl.querySelector('.callout-body')?.children || []),
+            ]
+          : [...targetEl.children];
+        if (quoteChildren.length > 0) {
+          for (const child of quoteChildren) {
+            const isTitle = child.classList.contains('callout-title');
+            const runs = collectRuns(child, isTitle ? { bold: true } : {});
+            if (runs.length > 0) blocks.push({ type: 'paragraph', runs, quote: true });
+          }
+        } else {
+          blocks.push({ type: 'paragraph', runs: collectRuns(targetEl), quote: true });
+        }
       } else {
         blocks.push({
           type: 'paragraph',
           runs: collectRuns(targetEl),
           code: tag === 'PRE',
-          quote: tag === 'BLOCKQUOTE' || targetEl.classList.contains('callout'),
         });
       }
     }
@@ -275,6 +353,13 @@ ${inheritedVars}
         margin: auto;
         padding: 28px ${settings.margin}px 44px;
       }
+      .prose .md-block { content-visibility: visible !important; contain-intrinsic-size: none !important; }
+      .export-fm { margin-bottom: 18px; padding: 12px 16px; border-radius: 10px; border: 1px solid var(--md-line); background: var(--md-elevated); font-size: 12.5px; color: var(--md-secondary); }
+      .export-fm .fm-title { font-size: 15px; font-weight: 600; color: var(--md-ink); margin-bottom: 4px; }
+      .export-fm .fm-status { padding: 1px 6px; border-radius: 5px; border: 1px solid var(--md-accent); color: var(--md-accent); font-size: 11px; }
+      .export-fm .fm-desc { margin-top: 4px; }
+      .export-fm .fm-tags { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 4px; }
+      .export-fm .fm-tag { padding: 1px 6px; border-radius: 5px; background: var(--md-hover); font-size: 11px; }
       .prose pre { white-space: pre-wrap; }
       .prose img { max-width: 100%; height: auto; }
       .mermaid svg { max-width: 100%; height: auto; }
@@ -282,9 +367,9 @@ ${inheritedVars}
       @media print { h1, h2, h3 { break-after: avoid; } img, tr { break-inside: avoid; } }
     `;
 
-    const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline';"><title>${escapeHtml(
+    const html = `<!doctype html><html lang="zh-CN" data-dark="${dark}" style="color-scheme:${dark ? 'dark' : 'light'}"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline';"><title>${escapeHtml(
       doc.name
-    )}</title><style>${cssParts.join('\n').replace(/<\/style/gi, '<\\/style')}\n${exportCss}</style></head><body><main><article class="prose">${
+    )}</title><style>${cssParts.join('\n').replace(/<\/style/gi, '<\\/style')}\n${exportCss}</style></head><body><main><article class="prose">${fmHtml}${
       article.innerHTML
     }</article></main></body></html>`;
 

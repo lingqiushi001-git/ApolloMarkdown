@@ -65,7 +65,7 @@ export const QuickOpenModal: React.FC<QuickOpenModalProps> = ({ open, files, onS
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       setSelectedIdx((i) => Math.max(0, i - 1));
-    } else if (e.key === 'Enter' && matches[selectedIdx]) {
+    } else if (e.key === 'Enter' && !e.nativeEvent.isComposing && matches[selectedIdx]) {
       e.preventDefault();
       onSelect(matches[selectedIdx].path);
       onClose();
@@ -74,7 +74,7 @@ export const QuickOpenModal: React.FC<QuickOpenModalProps> = ({ open, files, onS
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center pt-[14vh] bg-black/25 backdrop-blur-[1px]"
+      className="fixed inset-0 z-[60] flex items-start justify-center pt-[14vh] bg-black/25 backdrop-blur-[1px]"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}

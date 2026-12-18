@@ -105,7 +105,7 @@ describe('src/lib/markdown', () => {
   });
 
   it('tokenizes inline [[WikiLink]] syntax with and without display aliases', () => {
-    const md = 'See [[TargetDoc]] and [[Other Doc|Custom Alias]].';
+    const md = 'See [[TargetDoc]] and [[Other Doc|Custom Alias]] and ignore [[   ]].';
     const { blocks } = parseMarkdownBlocks(md);
     const para = blocks[0].token as { tokens?: Array<{ type: string; target?: string; display?: string }> };
     const wikiTokens = (para.tokens || []).filter((t) => t.type === 'wikiLink');
@@ -114,6 +114,35 @@ describe('src/lib/markdown', () => {
       expect.objectContaining({ type: 'wikiLink', target: 'TargetDoc', display: 'TargetDoc' }),
       expect.objectContaining({ type: 'wikiLink', target: 'Other Doc', display: 'Custom Alias' }),
     ]);
+  });
+
+  it('handles CRLF fences, blockquote tasks, and zero-indent YAML lists safely', () => {
+    const crlf = [
+      '---',
+      'title: CRLF Doc',
+      'tags:',
+      '- alpha',
+      '- beta',
+      '---',
+      '```md',
+      '- [ ] inside fence',
+      '```',
+      '> - [ ] quoted task',
+      '- [ ] real task',
+    ].join('\r\n');
+
+    expect(parseFrontMatter(crlf)).toEqual({
+      title: 'CRLF Doc',
+      tags: ['alpha', 'beta'],
+    });
+
+    const toggledQuoted = toggleTaskCheckboxInMarkdown(crlf, 0);
+    expect(toggledQuoted).toContain('> - [x] quoted task\r\n');
+    expect(toggledQuoted).toContain('- [ ] inside fence\r\n');
+
+    const toggledReal = toggleTaskCheckboxInMarkdown(crlf, 1);
+    expect(toggledReal).toContain('- [x] real task');
+    expect(toggledReal).toContain('\r\n');
   });
 });
 

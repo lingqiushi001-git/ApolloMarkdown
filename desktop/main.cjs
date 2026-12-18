@@ -43,14 +43,18 @@ let window,
   rendererReady = false,
   focusPending = false,
   settings = {},
-  watchTimer,
-  boundsTimer,
-  pickerActive = false,
-  pickerGeneration = 0;
+  boundsTimer;
 
-const roots = new Set();
-const known = new Set();
+const pathKey = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+const samePath = (a, b) =>
+  typeof a === 'string' && typeof b === 'string' && pathKey(path.resolve(a)) === pathKey(path.resolve(b));
+
+const roots = new Map();
+const known = new Map();
+const fileImageBases = new Map();
+const initialDraftPaths = new Set();
 const watchers = new Map();
+const watchTimers = new Map();
 const locks = new Map();
 const searchCache = new Map();
 
@@ -64,30 +68,41 @@ async function canonical(p) {
   return fs.realpath(p);
 }
 
+function authorizeFile(realFile, realDir) {
+  known.set(pathKey(realFile), realFile);
+  if (realDir) fileImageBases.set(pathKey(realDir), realDir);
+}
+
 async function authorizeFolder(p, { isCurrent = () => true, onAuthorized, expectedReal } = {}) {
   const real = await canonical(p);
   if (!(await fs.stat(real)).isDirectory()) throw files.problem('TYPE', '请选择文件夹');
   if (
     expectedReal !== undefined &&
-    (path.relative(expectedReal, real) !== '' || path.relative(expectedReal, await canonical(p)) !== '')
+    (!samePath(expectedReal, real) || !samePath(expectedReal, await canonical(p)))
   ) {
     throw files.problem('CONFLICT', '文档所在目录已指向其他位置，请重新打开');
   }
   if (!isCurrent()) throw files.problem('PICKER_CANCELLED', '文件选择已取消，请重新选择');
-  roots.add(real);
+  const key = pathKey(real);
+  roots.set(key, real);
   onAuthorized?.();
-  if (!watchers.has(real)) {
+  if (!watchers.has(key)) {
     try {
       const watcher = fsSync.watch(real, { recursive: process.platform === 'darwin' || process.platform === 'win32' }, () => {
-        clearTimeout(watchTimer);
-        watchTimer = setTimeout(() => {
-          if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
-            window.webContents.send('desktop-event', { type: 'changed', folder: real });
-          }
-        }, 400);
+        const prevTimer = watchTimers.get(key);
+        if (prevTimer) clearTimeout(prevTimer);
+        watchTimers.set(
+          key,
+          setTimeout(() => {
+            watchTimers.delete(key);
+            if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
+              window.webContents.send('desktop-event', { type: 'changed', folder: real });
+            }
+          }, 400)
+        );
       });
       watcher.on('error', () => {});
-      watchers.set(real, watcher);
+      watchers.set(key, watcher);
     } catch {}
   }
   return real;
@@ -95,7 +110,8 @@ async function authorizeFolder(p, { isCurrent = () => true, onAuthorized, expect
 
 async function allowed(p, { exact = false } = {}) {
   const real = await canonical(p);
-  if (!known.has(real) && (exact || ![...roots].some((r) => within(r, real)))) {
+  const key = pathKey(real);
+  if (!known.has(key) && (exact || ![...roots.values()].some((r) => within(r, real)))) {
     throw files.problem('PERMISSION', '请通过系统选择器打开这个文件或文件夹');
   }
   return real;
@@ -104,7 +120,7 @@ async function allowed(p, { exact = false } = {}) {
 async function openDocument(p) {
   const real = await allowed(p);
   const doc = await files.readDocument(real);
-  known.add(real);
+  known.set(pathKey(real), real);
   return doc;
 }
 
@@ -129,6 +145,17 @@ function draftFile(id) {
     throw files.problem('INPUT', '草稿标识无效');
   }
   return path.join(draftsDir(), id + '.json');
+}
+
+async function canonicalDraftFolder(id, { create = false } = {}) {
+  const folder = draftFolder(id);
+  if (create) await fs.mkdir(folder, { recursive: true });
+  const realData = await canonical(dataDir());
+  const real = await canonical(folder);
+  if (!within(realData, real) || !samePath(path.join(realData, id), real)) {
+    throw files.problem('PERMISSION', '草稿图片目录指向了其他位置');
+  }
+  return real;
 }
 
 async function loadAllDrafts() {
@@ -162,12 +189,12 @@ async function transferSource(p, { move = false } = {}) {
   if (!p) return { source: null, unavailable: false };
   try {
     const real = await allowed(p, { exact: true });
-    if (path.relative(p, real) !== '') throw files.problem('CONFLICT', '原文档路径指向了其他位置，请重新打开');
+    if (!samePath(p, real)) throw files.problem('CONFLICT', '原文档路径指向了其他位置，请重新打开');
     if (!(await fs.stat(real)).isFile()) throw files.problem('TYPE', '原文档不再是普通文件');
     return { source: real, unavailable: false };
   } catch (error) {
     if (move || !unavailableSource(error)) throw error;
-    if (typeof p !== 'string' || !path.isAbsolute(p) || path.resolve(p) !== p || !known.has(p) || !/\.(md|markdown)$/i.test(p)) {
+    if (typeof p !== 'string' || !path.isAbsolute(p) || path.resolve(p) !== p || !known.has(pathKey(p)) || !/\.(md|markdown)$/i.test(p)) {
       throw files.problem('PERMISSION', '只能另存已打开文档或已恢复草稿的内容');
     }
     try {
@@ -180,17 +207,13 @@ async function transferSource(p, { move = false } = {}) {
 }
 
 async function transferImageSource(source, id) {
-  const imageRoots = await files.stableImageRoots([...roots]);
+  const imageRoots = await files.stableImageRoots([...new Set([...roots.values(), ...fileImageBases.values()])]);
   let sourceBase = source;
   if (!source && id) {
     const base = draftFolder(id);
     sourceBase = path.join(base, 'draft.md');
     try {
-      const real = await canonical(base);
-      const data = await canonical(dataDir());
-      if (!within(data, real) || path.relative(path.join(data, id), real) !== '') {
-        throw files.problem('PERMISSION', '草稿图片目录指向了其他位置');
-      }
+      const real = await canonicalDraftFolder(id);
       sourceBase = path.join(real, 'draft.md');
       imageRoots.push(real);
     } catch (error) {
@@ -232,27 +255,12 @@ async function ingestFile(p) {
   try {
     const doc = await files.readDocument(p);
     if (!receivingFiles()) return;
-    await authorizeFolder(doc.folder, {
-      isCurrent: receivingFiles,
-      onAuthorized: () => known.add(doc.path),
-      expectedReal: doc.folder,
-    });
-    if (!receivingFiles()) return;
+    authorizeFile(doc.path, doc.folder);
     if (!rendererReady || !window) pendingFiles.push(doc);
     else window.webContents.send('desktop-event', { type: 'open', doc });
   } catch (error) {
     if (receivingFiles()) dialog.showErrorBox('无法打开文档', error.message);
   }
-}
-
-async function selectEntry(p, isCurrent = () => true) {
-  const real = await canonical(p);
-  const stat = await fs.stat(real);
-  if (!isCurrent()) throw files.problem('PICKER_CANCELLED', '文件选择已取消，请重新选择');
-  if (stat.isDirectory()) return { kind: 'folder', folder: await authorizeFolder(real, { isCurrent }) };
-  const doc = await files.readDocument(real);
-  await authorizeFolder(path.dirname(real), { isCurrent, onAuthorized: () => known.add(real) });
-  return doc;
 }
 
 async function saveExisting(arg, expectedTarget) {
@@ -262,7 +270,7 @@ async function saveExisting(arg, expectedTarget) {
     try {
       return (await transferSource(requested, { move: true })).source;
     } catch (error) {
-      if (known.has(requested) && ['PERMISSION', 'ENOENT', 'ENOTDIR', 'ELOOP'].includes(error.code)) {
+      if (known.has(pathKey(requested)) && ['PERMISSION', 'ENOENT', 'ENOTDIR', 'ELOOP'].includes(error.code)) {
         throw files.problem('CONFLICT', '文档原路径已变化，请重新打开或另存副本。');
       }
       throw error;
@@ -271,21 +279,69 @@ async function saveExisting(arg, expectedTarget) {
   const source = await validate();
   const target = expectedTarget || (await files.prepareSaveTarget(source));
   return serial(source, async () => {
-    if ((await validate()) !== source) throw files.problem('CONFLICT', '文档原路径已变化，请重新打开或另存副本。');
+    if (!samePath(await validate(), source)) throw files.problem('CONFLICT', '文档原路径已变化，请重新打开或另存副本。');
     return files.saveDocument({ ...arg, path: source, expectedTarget: target });
   });
 }
 
-const WIKI_SKIP_DIRS = new Set(['node_modules', '.git', '.svn', '.hg', '.idea', '.vscode', 'dist', 'build', 'release', 'assets']);
+function sanitizeSettings(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw files.problem('INPUT', '设置格式无效');
+  }
+  const allowedThemes = new Set(['auto', 'pure', 'paper', 'sage', 'mist', 'night', 'midnight']);
+  const allowedAccents = new Set(['teal', 'blue', 'indigo', 'violet', 'amber', 'rose', 'graphite']);
+  const allowedFonts = new Set(['sans', 'serif', 'kaiti', 'hei', 'rounded', 'mono']);
+  const allowedCodeFonts = new Set(['sf-mono', 'menlo', 'jetbrains']);
+  const allowedWidthModes = new Set(['adaptive', 'fixed', 'narrow', 'wide', 'ultrawide', 'full', 'custom']);
+  const clampNum = (v, min, max, fallback) =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : fallback;
+  const resolveRoot = (p) => {
+    if (typeof p !== 'string' || !p) return null;
+    return roots.get(pathKey(p)) || roots.get(pathKey(path.resolve(p))) || null;
+  };
+  const filterRootPaths = (arr) =>
+    Array.isArray(arr) ? [...new Set(arr.map(resolveRoot).filter(Boolean))].slice(0, 20) : [];
+  return {
+    theme: allowedThemes.has(raw.theme) ? raw.theme : 'auto',
+    accent: allowedAccents.has(raw.accent) ? raw.accent : 'teal',
+    font: allowedFonts.has(raw.font) ? raw.font : 'sans',
+    codeFont: allowedCodeFonts.has(raw.codeFont) ? raw.codeFont : 'sf-mono',
+    size: clampNum(raw.size, 12, 32, 16),
+    editorSize: clampNum(raw.editorSize, 11, 28, 14),
+    leading: clampNum(raw.leading, 1.2, 2.6, 1.85),
+    spacing: clampNum(raw.spacing, -1, 12, 0),
+    width: clampNum(raw.width, 480, 2400, 960),
+    widthMode: allowedWidthModes.has(raw.widthMode) ? raw.widthMode : 'wide',
+    margin: clampNum(raw.margin, 12, 120, 40),
+    showLineNumbers: raw.showLineNumbers !== undefined ? Boolean(raw.showLineNumbers) : true,
+    save: raw.save === 'auto' ? 'auto' : 'manual',
+    delay: clampNum(raw.delay, 500, 60000, 2000),
+    outlineStyle: raw.outlineStyle === 'floating' ? 'floating' : 'sidebar',
+    outlinePosition: raw.outlinePosition === 'left' ? 'left' : 'right',
+    outlineWidth: clampNum(raw.outlineWidth, 160, 480, 224),
+    navWidth: clampNum(raw.navWidth, 180, 480, 244),
+    editorPercent: clampNum(raw.editorPercent, 25, 75, 50),
+    exportTheme: Boolean(raw.exportTheme),
+    recursiveSearch: raw.recursiveSearch !== undefined ? Boolean(raw.recursiveSearch) : true,
+    imageFolder: files.sanitizeImageFolder(raw.imageFolder),
+    pins: filterRootPaths(raw.pins),
+    recentFolders: filterRootPaths(raw.recentFolders),
+    lastFolder: resolveRoot(raw.lastFolder) || '',
+    sync: raw.sync !== undefined ? Boolean(raw.sync) : true,
+    swapped: Boolean(raw.swapped),
+    sidebar: raw.sidebar !== undefined ? Boolean(raw.sidebar) : true,
+    outline: raw.outline !== undefined ? Boolean(raw.outline) : true,
+  };
+}
 
 const handlers = {
   async bootstrap() {
     const initialSettings = await store.get('settings', {});
-    settings = initialSettings;
+    settings = initialSettings && typeof initialSettings === 'object' && !Array.isArray(initialSettings) ? initialSettings : {};
     const toAuthorize = [
-      ...(initialSettings.pins || []),
-      ...(initialSettings.recentFolders || []),
-      ...(initialSettings.lastFolder ? [initialSettings.lastFolder] : []),
+      ...(Array.isArray(settings.pins) ? settings.pins : []),
+      ...(Array.isArray(settings.recentFolders) ? settings.recentFolders : []),
+      ...(typeof settings.lastFolder === 'string' && settings.lastFolder ? [settings.lastFolder] : []),
     ];
     for (const p of [...new Set(toAuthorize)]) {
       try {
@@ -293,9 +349,13 @@ const handlers = {
       } catch {}
     }
     const drafts = await loadAllDrafts();
-    const pending = [...pendingFiles];
+    initialDraftPaths.clear();
+    for (const d of drafts) {
+      if (typeof d?.path === 'string' && d.path) initialDraftPaths.add(pathKey(d.path));
+    }
+    const pending = pendingFiles.splice(0);
     rendererReady = true;
-    return { settings: initialSettings, drafts, pending, platform: process.platform };
+    return { settings, drafts, pending, platform: process.platform };
   },
 
   async chooseFolder(arg) {
@@ -322,83 +382,20 @@ const handlers = {
       try {
         const real = await canonical(fp);
         const doc = await files.readDocument(real);
-        await authorizeFolder(path.dirname(real), { onAuthorized: () => known.add(real) });
+        authorizeFile(doc.path, doc.folder);
         docs.push(doc);
       } catch {}
     }
     return docs;
   },
 
-  async listFolder({ folder }) {
-    return files.listFolder(await allowed(folder));
-  },
-
   async listTree({ folder }) {
-    return files.listTree(await allowed(folder));
+    return files.listTree(await allowed(folder), { imageFolder: settings.imageFolder });
   },
 
   async statDocument({ path: p }) {
     const real = await allowed(p, { exact: true });
     return files.statDocument(real);
-  },
-
-  async openDialog({ folder } = {}) {
-    const session = ++pickerGeneration;
-    pickerActive = false;
-    let initial = settings.lastFolder || app.getPath('documents');
-    if (folder) {
-      try {
-        initial = await allowed(folder);
-      } catch {
-        initial = app.getPath('documents');
-      }
-    }
-    if (session !== pickerGeneration) return null;
-    if (process.platform !== 'darwin') {
-      pickerActive = session;
-      return { kind: 'picker', folder: initial, session };
-    }
-    try {
-      const r = await dialog.showOpenDialog(window, {
-        title: '打开文档或文件夹',
-        buttonLabel: '打开',
-        defaultPath: initial,
-        properties: ['openFile', 'openDirectory'],
-        filters: [{ name: 'Markdown', extensions: ['md', 'markdown'] }],
-      });
-      if (r.canceled || session !== pickerGeneration) return null;
-      const selected = await selectEntry(r.filePaths[0], () => session === pickerGeneration);
-      return session === pickerGeneration ? selected : null;
-    } catch (error) {
-      if (session === pickerGeneration) throw error;
-      return null;
-    }
-  },
-
-  async browse({ folder, fallback = false, session }) {
-    if (!pickerActive || session !== pickerActive) throw files.problem('PERMISSION', '请先打开文件选择框');
-    let real;
-    try {
-      real = await canonical(folder || app.getPath('documents'));
-    } catch (error) {
-      if (!fallback) throw error;
-      real = await canonical(app.getPath('documents'));
-    }
-    if (!(await fs.stat(real)).isDirectory()) throw files.problem('TYPE', '不是文件夹');
-    const items = await fs.readdir(real, { withFileTypes: true });
-    const entries = items
-      .filter((e) => !e.name.startsWith('.') && (e.isDirectory() || (e.isFile() && /\.(md|markdown)$/i.test(e.name))))
-      .map((e) => ({ name: e.name, path: path.join(real, e.name), directory: e.isDirectory() }));
-    const labels = await folderNames.get([real, ...entries.filter((e) => e.directory).map((e) => e.path)]);
-    if (session !== pickerActive) throw files.problem('PICKER_CANCELLED', '文件选择已取消，请重新选择');
-    return {
-      folder: real,
-      parent: path.dirname(real),
-      displayName: labels[real],
-      entries: entries
-        .map((e) => ({ ...e, displayName: e.directory ? labels[e.path] : e.name }))
-        .sort((a, b) => Number(b.directory) - Number(a.directory) || (a.displayName || a.name).localeCompare(b.displayName || b.name)),
-    };
   },
 
   async folderLabels({ paths }) {
@@ -416,24 +413,8 @@ const handlers = {
     return Object.fromEntries(granted.map(([original, real]) => [original, labels[real]]));
   },
 
-  async selectEntry({ path: p, session }) {
-    const isCurrent = () => !!pickerActive && session === pickerActive;
-    if (!isCurrent()) throw files.problem('PERMISSION', '请先打开文件选择框');
-    const selected = await selectEntry(p, isCurrent);
-    if (!isCurrent()) throw files.problem('PICKER_CANCELLED', '文件选择已取消，请重新选择');
-    pickerActive = false;
-    return selected;
-  },
-
-  async cancelPicker({ session } = {}) {
-    if (!pickerActive || session !== pickerActive) return false;
-    pickerActive = false;
-    ++pickerGeneration;
-    return true;
-  },
-
   async imageData({ path: p, id, src }) {
-    const base = p ? path.dirname(await allowed(p, { exact: true })) : draftFolder(id);
+    const base = p ? path.dirname(await allowed(p, { exact: true })) : await canonicalDraftFolder(id);
     const image = files.resolveImage(base, src);
     if (!image || !within(base, image) || !/\.(png|jpe?g|gif|webp|svg|avif|bmp)$/i.test(image)) {
       throw files.problem('PERMISSION', '图片不在文档文件夹内');
@@ -463,7 +444,9 @@ const handlers = {
       filters: [{ name: label, extensions: [extension] }],
     });
     if (r.canceled) return null;
-    const target = await files.prepareExportTarget(r.filePath, { protectedPaths: [source, ...known].filter(Boolean) });
+    const target = await files.prepareExportTarget(r.filePath, {
+      protectedPaths: [source, ...known.values()].filter(Boolean),
+    });
     const bytes =
       format === 'html'
         ? Buffer.from(html)
@@ -510,7 +493,7 @@ const handlers = {
       try {
         const realSource = await allowed(source, { exact: true });
         const srcDir = path.dirname(realSource);
-        if ([...roots].some((r) => within(r, srcDir))) {
+        if ([...roots.values()].some((r) => within(r, srcDir))) {
           searchRoots.push(srcDir);
         }
       } catch {}
@@ -554,9 +537,16 @@ const handlers = {
       const ci = filesInDir.find((e) => e.name.toLowerCase() === withExt.toLowerCase());
       if (ci) return path.join(dir, ci.name);
       if (depth >= 5) return null;
+      const customImageFolder = files.sanitizeImageFolder(settings.imageFolder);
       // Recurse into authorized subdirectories
       for (const entry of entries) {
-        if (entry.isDirectory() && !entry.name.startsWith('.') && !WIKI_SKIP_DIRS.has(entry.name)) {
+        if (
+          entry.isDirectory() &&
+          !entry.name.startsWith('.') &&
+          !files.SKIP_DIRS.has(entry.name) &&
+          entry.name !== 'assets' &&
+          entry.name !== customImageFolder
+        ) {
           const found = await findInDir(path.join(dir, entry.name), depth + 1);
           if (found) return found;
         }
@@ -587,7 +577,7 @@ const handlers = {
 
   async new({ folder, name }) {
     const result = await files.createDocument(await allowed(folder), name);
-    known.add(result.path);
+    known.set(pathKey(result.path), result.path);
     return result;
   },
 
@@ -598,8 +588,8 @@ const handlers = {
   async rename({ path: p, name }) {
     const source = await allowed(p, { exact: true });
     const result = await serial(source, () => files.renameDocument(source, name));
-    known.delete(source);
-    known.add(result.path);
+    known.delete(pathKey(source));
+    known.set(pathKey(result.path), result.path);
     return result;
   },
 
@@ -621,7 +611,7 @@ const handlers = {
       const name = files.validName(path.basename(r.filePath));
       target = path.join(path.dirname(r.filePath), name);
     }
-    if (source === target && !unavailable) {
+    if (source && samePath(source, target) && !unavailable) {
       if (arg.move) return null;
       return saveExisting({ ...arg, path: source }, saveTarget);
     }
@@ -639,8 +629,8 @@ const handlers = {
         imageFolder: settings.imageFolder,
       })
     );
-    known.add(result.path);
-    if (arg.move) known.delete(source);
+    known.set(pathKey(result.path), result.path);
+    if (arg.move && source) known.delete(pathKey(source));
     return result;
   },
 
@@ -651,7 +641,7 @@ const handlers = {
       await transferSource(source, { move: true });
       await shell.trashItem(source);
     });
-    known.delete(source);
+    known.delete(pathKey(source));
     return true;
   },
 
@@ -660,8 +650,7 @@ const handlers = {
     if (arg.path) {
       folder = path.dirname(await allowed(arg.path, { exact: true }));
     } else {
-      folder = draftFolder(arg.id);
-      await fs.mkdir(folder, { recursive: true });
+      folder = await canonicalDraftFolder(arg.id, { create: true });
     }
     const imageFolder = typeof settings.imageFolder === 'string' && settings.imageFolder.trim()
       ? settings.imageFolder.trim()
@@ -687,16 +676,32 @@ const handlers = {
   async search({ folder, query, recursive = true }) {
     if (typeof query !== 'string' || !query.trim()) return [];
     folder = await allowed(folder);
+    const customImageFolder = files.sanitizeImageFolder(settings.imageFolder);
+    let fileCount = 0;
+    const maxFiles = 2000;
     const collect = async (dir, depth = 0) => {
+      if (fileCount >= maxFiles) return [];
       const items = await fs.readdir(dir, { withFileTypes: true });
-      const found = items
-        .filter((d) => d.isFile() && /\.(md|markdown)$/i.test(d.name))
-        .map((d) => ({
-          name: path.relative(folder, path.join(dir, d.name)).replace(/\\/g, '/'),
-          path: path.join(dir, d.name),
-        }));
-      if (recursive && depth < 5) {
-        for (const sub of items.filter((d) => d.isDirectory() && !d.name.startsWith('.') && d.name !== 'node_modules' && d.name !== 'assets')) {
+      const found = [];
+      for (const d of items) {
+        if (d.isFile() && /\.(md|markdown)$/i.test(d.name)) {
+          if (fileCount >= maxFiles) break;
+          fileCount++;
+          found.push({
+            name: path.relative(folder, path.join(dir, d.name)).replace(/\\/g, '/'),
+            path: path.join(dir, d.name),
+          });
+        }
+      }
+      if (recursive && depth < 5 && fileCount < maxFiles) {
+        for (const sub of items.filter(
+          (d) =>
+            d.isDirectory() &&
+            !d.name.startsWith('.') &&
+            !files.SKIP_DIRS.has(d.name) &&
+            d.name !== 'assets' &&
+            d.name !== customImageFolder
+        )) {
           const subPath = path.join(dir, sub.name);
           try {
             const real = await canonical(subPath);
@@ -779,12 +784,10 @@ const handlers = {
       if (stat.isDirectory()) folders.push(await authorizeFolder(real, { isCurrent: receivingFiles }));
       else if (stat.isFile() && /\.(md|markdown)$/i.test(real)) {
         const doc = await files.readDocument(real);
-        await authorizeFolder(doc.folder, {
-          isCurrent: receivingFiles,
-          onAuthorized: () => known.add(doc.path),
-          expectedReal: doc.folder,
-        });
-        documents.push(doc);
+        if (receivingFiles()) {
+          authorizeFile(doc.path, doc.folder);
+          documents.push(doc);
+        }
       }
     }
     return { folders, documents };
@@ -797,38 +800,18 @@ const handlers = {
   },
 
   async settings(value) {
-    settings = value;
-    await store.set('settings', value);
-    return true;
-  },
-
-  // Legacy bulk drafts sync (kept for close/clear)
-  async drafts(value) {
-    if (!Array.isArray(value)) throw files.problem('INPUT', '草稿格式错误');
-    await store.set('drafts', []);
-    await fs.mkdir(draftsDir(), { recursive: true });
-    const keep = new Set(value.map((d) => d.id));
-    try {
-      const existing = await fs.readdir(draftsDir());
-      for (const name of existing) {
-        if (!name.endsWith('.json')) continue;
-        const id = name.slice(0, -5);
-        if (!keep.has(id)) await fs.unlink(path.join(draftsDir(), name)).catch(() => {});
-      }
-    } catch {}
-    for (const d of value) {
-      if (!d?.id) continue;
-      const target = draftFile(d.id);
-      const tmp = target + '.' + crypto.randomUUID() + '.tmp';
-      await fs.writeFile(tmp, JSON.stringify(d), { mode: 0o600 });
-      await fs.rename(tmp, target);
-    }
+    const clean = sanitizeSettings(value);
+    settings = clean;
+    await store.set('settings', clean);
     return true;
   },
 
   // Fast single-document draft write (no full-tabs serialization!)
   async saveDraft(draft) {
-    if (!draft?.id) throw files.problem('INPUT', '草稿格式错误');
+    if (!draft || typeof draft !== 'object' || !draft.id) throw files.problem('INPUT', '草稿格式错误');
+    if (draft.path) {
+      await allowed(draft.path, { exact: true });
+    }
     return serial('draft:' + draft.id, async () => {
       await fs.mkdir(draftsDir(), { recursive: true });
       const target = draftFile(draft.id);
@@ -839,27 +822,48 @@ const handlers = {
     });
   },
 
-  async deleteDraft({ id }) {
-    if (!id) return true;
-    return serial('draft:' + id, async () => {
-      await fs.unlink(draftFile(id)).catch(() => {});
-      return true;
-    });
+  async deleteDraft({ id, path: docPath } = {}) {
+    if (id) {
+      await serial('draft:' + id, async () => {
+        await fs.unlink(draftFile(id)).catch(() => {});
+      });
+    }
+    if (typeof docPath === 'string' && docPath) {
+      try {
+        const entries = await fs.readdir(draftsDir(), { withFileTypes: true });
+        for (const e of entries) {
+          if (!e.isFile() || !e.name.endsWith('.json')) continue;
+          const filePath = path.join(draftsDir(), e.name);
+          try {
+            const parsed = JSON.parse(await fs.readFile(filePath, 'utf8'));
+            if (parsed?.path && samePath(parsed.path, docPath)) {
+              await fs.unlink(filePath).catch(() => {});
+            }
+          } catch {}
+        }
+      } catch {}
+    }
+    return true;
   },
 
   async restoreDraft({ path: p }) {
     if (!p) return null;
     const drafts = await loadAllDrafts();
-    if (typeof p !== 'string' || !path.isAbsolute(p) || path.resolve(p) !== p || !drafts.some((d) => d.path === p)) {
+    if (
+      typeof p !== 'string' ||
+      !path.isAbsolute(p) ||
+      path.resolve(p) !== p ||
+      !drafts.some((d) => d.path && samePath(d.path, p)) ||
+      (!initialDraftPaths.has(pathKey(p)) && !known.has(pathKey(p)))
+    ) {
       throw files.problem('PERMISSION', '只能恢复已记录的草稿');
     }
-    known.add(p);
     try {
       const real = await canonical(p);
-      if (path.relative(p, real) !== '') throw files.problem('CONFLICT', '草稿原路径已指向其他位置，请通过打开操作重新授权');
+      if (!samePath(p, real)) throw files.problem('CONFLICT', '草稿原路径已指向其他位置，请通过打开操作重新授权');
       const fresh = await files.readDocument(real);
-      if (path.relative(real, fresh.path) !== '') throw files.problem('CONFLICT', '草稿原文档位置发生变化');
-      await authorizeFolder(path.dirname(real));
+      if (!samePath(real, fresh.path)) throw files.problem('CONFLICT', '草稿原文档位置发生变化');
+      authorizeFile(fresh.path, fresh.folder);
       return fresh;
     } catch (error) {
       if (!unavailableSource(error)) throw error;
@@ -868,6 +872,7 @@ const handlers = {
       } catch (check) {
         if (!unavailableSource(check)) throw check;
       }
+      known.set(pathKey(p), p);
       return { path: p, unavailable: true, missing: ['ENOENT', 'ENOTDIR'].includes(error.code) };
     }
   },
@@ -925,11 +930,24 @@ app.whenReady().then(async () => {
   store = createStore(app.getPath('userData'));
 
   protocol.handle('app', async (request) => {
-    const u = new URL(request.url);
-    const base = path.join(__dirname, '../dist');
-    const file = path.resolve(base, '.' + decodeURIComponent(u.pathname));
-    if (u.host !== 'bundle' || !within(base, file)) return new Response('Forbidden', { status: 403 });
-    return net.fetch(pathToFileURL(file).href);
+    try {
+      const u = new URL(request.url);
+      const base = path.join(__dirname, '../dist');
+      const file = path.resolve(base, '.' + decodeURIComponent(u.pathname));
+      if (u.host !== 'bundle' || !within(base, file)) return new Response('Forbidden', { status: 403 });
+      const res = await net.fetch(pathToFileURL(file).href);
+      if (file.endsWith('.html')) {
+        const headers = new Headers(res.headers);
+        headers.set(
+          'Content-Security-Policy',
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' a-image: data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'none'"
+        );
+        return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+      }
+      return res;
+    } catch {
+      return new Response('Bad Request', { status: 400 });
+    }
   });
 
   protocol.handle('a-image', async (request) => {
@@ -940,7 +958,7 @@ app.whenReady().then(async () => {
       const id = u.searchParams.get('draft');
       let base;
       if (doc) base = path.dirname(await allowed(doc, { exact: true }));
-      else base = draftFolder(id);
+      else base = await canonicalDraftFolder(id);
       const image = files.resolveImage(base, src);
       if (!image || !within(base, image) || !/\.(png|jpe?g|gif|webp|svg|avif|bmp)$/i.test(image)) {
         return new Response('Forbidden', { status: 403 });
@@ -999,12 +1017,20 @@ app.whenReady().then(async () => {
   window.webContents.session.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
 
   const devUrl = process.env.VITE_DEV_SERVER_URL;
+  const devOrigin = devUrl ? new URL(devUrl).origin : null;
   ipcMain.handle('desktop', async (event, method, arg) => {
-    const validSender =
-      event.sender === window.webContents &&
-      (event.senderFrame.url.startsWith('app://bundle/') || (devUrl && event.senderFrame.url.startsWith(devUrl)));
-    if (!validSender) return { ok: false, error: { code: 'PERMISSION', message: '无权限' } };
     try {
+      const frameUrl = event.senderFrame?.url || '';
+      let frameOrigin = '';
+      try {
+        frameOrigin = frameUrl ? new URL(frameUrl).origin : '';
+      } catch {}
+      const validSender =
+        !!window &&
+        !window.isDestroyed() &&
+        event.sender === window.webContents &&
+        (frameUrl.startsWith('app://bundle/') || (!!devOrigin && frameOrigin === devOrigin));
+      if (!validSender) return { ok: false, error: { code: 'PERMISSION', message: '无权限' } };
       if (!Object.hasOwn(handlers, method)) throw files.problem('METHOD', '不支持此操作');
       return { ok: true, value: await handlers[method](arg) };
     } catch (e) {
@@ -1115,9 +1141,12 @@ app.whenReady().then(async () => {
   app.on('activate', () => window && !window.isDestroyed() && window.show());
 });
 
-app.on('window-all-closed', () => app.quit());
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
+});
 app.on('will-quit', () => {
-  clearTimeout(watchTimer);
+  for (const t of watchTimers.values()) clearTimeout(t);
+  watchTimers.clear();
   if (typeof boundsTimer !== 'undefined') clearTimeout(boundsTimer);
   for (const w of watchers.values()) w.close();
 });

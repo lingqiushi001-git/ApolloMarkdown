@@ -60,10 +60,13 @@ export const OutlinePane: React.FC<OutlinePaneProps> = ({
     return { collapsibleIds: collapsible, ancestorsById: ancestors };
   }, [headings]);
 
-  // Auto-expand collapsed ancestors and scroll active heading into view only when activeId changes
+  const prevAncestorsRef = useRef(ancestorsById);
+
+  // Auto-expand collapsed ancestors and scroll active heading into view when activeId or structure changes
   useEffect(() => {
-    if (activeId === prevActiveIdRef.current) return;
+    if (activeId === prevActiveIdRef.current && ancestorsById === prevAncestorsRef.current) return;
     prevActiveIdRef.current = activeId;
+    prevAncestorsRef.current = ancestorsById;
     if (!activeId) return;
 
     const parentIds = ancestorsById.get(activeId) || [];
@@ -153,7 +156,7 @@ export const OutlinePane: React.FC<OutlinePaneProps> = ({
       aria-label="本文目录"
       className={
         isFloating
-          ? `animate-pop absolute top-3 ${position === 'left' ? 'left-3' : 'right-3'} z-30 max-h-[calc(100%-24px)] flex flex-col rounded-xl bg-[var(--md-elevated)] select-none`
+          ? `animate-pop absolute top-10 ${position === 'left' ? 'left-3' : 'right-3'} z-30 max-h-[calc(100%-52px)] flex flex-col rounded-xl bg-[var(--md-elevated)] select-none`
           : `pane-contain relative shrink-0 h-full flex flex-col bg-[var(--md-bg)] select-none ${
               position === 'left' ? 'border-r border-[var(--md-line)] order-first' : 'border-l border-[var(--md-line)]'
             }`

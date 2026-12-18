@@ -1,5 +1,5 @@
 import React, { useEffect, useImperativeHandle, useRef, useState, forwardRef } from 'react';
-import { EditorState, Compartment } from '@codemirror/state';
+import { EditorState, Compartment, Transaction } from '@codemirror/state';
 import { EditorView, keymap, highlightActiveLine, drawSelection, lineNumbers, highlightActiveLineGutter } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { markdown } from '@codemirror/lang-markdown';
@@ -42,6 +42,7 @@ const markdownHighlightStyle = HighlightStyle.define([
 export interface EditorHandle {
   insert: (before: string, after?: string, placeholder?: string) => void;
   replaceSelection: (text: string) => void;
+  replaceLine: (lineNum: number, nextLine: string) => void;
   goLine: (line: number) => void;
   getSourceLineAtTop: () => number;
   scrollToSourceLine: (line: number) => void;
@@ -145,20 +146,26 @@ function toggleLinePrefix(view: EditorView, prefix: string): boolean {
   if (view.state.readOnly) return false;
   const sel = view.state.selection.main;
   const line = view.state.doc.lineAt(sel.head);
-  if (line.text.startsWith(prefix)) {
-    const nextCursor = Math.max(line.from, sel.head - prefix.length);
+  const indentMatch = /^(\s*)/.exec(line.text);
+  const indent = indentMatch ? indentMatch[1] : '';
+  const rest = line.text.slice(indent.length);
+  const isOrderedToggle = prefix === '1. ';
+  const orderedMatch = isOrderedToggle ? /^(\d+\. )/.exec(rest) : null;
+  if (rest.startsWith(prefix) || orderedMatch) {
+    const removeLen = orderedMatch ? orderedMatch[1].length : prefix.length;
+    const nextCursor = Math.max(line.from + indent.length, sel.head - removeLen);
     view.dispatch({
-      changes: { from: line.from, to: line.from + prefix.length, insert: '' },
+      changes: { from: line.from + indent.length, to: line.from + indent.length + removeLen, insert: '' },
       selection: { anchor: nextCursor, head: nextCursor },
     });
     return true;
   }
-  const existing = /^(\s*(?:- \[[ xX]\] |[-*+] |\d+\. |> ))/.exec(line.text);
+  const existing = /^(- \[[ xX]\] |[-*+] |\d+\. |> )/.exec(rest);
   const replaceLen = existing ? existing[1].length : 0;
   const delta = prefix.length - replaceLen;
-  const nextCursor = Math.max(line.from + prefix.length, sel.head + delta);
+  const nextCursor = Math.max(line.from + indent.length + prefix.length, sel.head + delta);
   view.dispatch({
-    changes: { from: line.from, to: line.from + replaceLen, insert: prefix },
+    changes: { from: line.from + indent.length, to: line.from + indent.length + replaceLen, insert: prefix },
     selection: { anchor: nextCursor, head: nextCursor },
   });
   return true;
@@ -187,7 +194,7 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(
     const stateCacheRef = useRef<Map<string, EditorState>>(new Map());
     const currentIdRef = useRef<string | null>(null);
     const suppressChangeRef = useRef(false);
-    const suppressScrollRef = useRef(false);
+    const suppressUntilRef = useRef(0);
     const activeHeadingRef = useRef(0);
     const toolbarRef = useRef<HTMLDivElement>(null);
 
@@ -349,7 +356,7 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(
       currentIdRef.current = docId;
 
       const onScroll = () => {
-        if (suppressScrollRef.current || !onScrollLineRef.current) return;
+        if (performance.now() < suppressUntilRef.current || !onScrollLineRef.current) return;
         const top = Math.max(0, view.scrollDOM.scrollTop - view.documentPadding.top);
         const block = view.lineBlockAtHeight(top);
         const line = view.state.doc.lineAt(block.from).number;
@@ -378,6 +385,13 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(
         suppressChangeRef.current = true;
         if (cached && cached.doc.toString() === text) {
           view.setState(cached);
+          view.dispatch({
+            effects: [
+              themeComp.current.reconfigure(buildTheme(dark, editorSize, codeFont)),
+              gutterComp.current.reconfigure(showLineNumbers ? [lineNumbers(), highlightActiveLineGutter()] : []),
+              readOnlyComp.current.reconfigure([EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)]),
+            ],
+          });
         } else {
           view.setState(EditorState.create({ doc: text, extensions: createExtensions() }));
         }
@@ -385,7 +399,10 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(
         suppressChangeRef.current = false;
       } else if (view.state.doc.toString() !== text) {
         suppressChangeRef.current = true;
-        view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } });
+        view.dispatch({
+          changes: { from: 0, to: view.state.doc.length, insert: text },
+          annotations: Transaction.addToHistory.of(false),
+        });
         suppressChangeRef.current = false;
       }
       const lvl = getActiveHeadingLevel(view);
@@ -414,6 +431,7 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(
 
     // Update readOnly dynamically
     useEffect(() => {
+      if (readOnly) setOpenMenu(null);
       const view = viewRef.current;
       if (!view) return;
       view.dispatch({
@@ -424,10 +442,13 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(
     useImperativeHandle(ref, () => ({
       insert(before, after = '', placeholder = '') {
         const view = viewRef.current;
-        if (!view) return;
+        if (!view || view.state.readOnly) return;
         if (before === '[' && after === '](https://example.com)') {
           insertLink(view);
-        } else if (before === after && ['**', '*', '`', '~~'].includes(before)) {
+        } else if (
+          (before === after && ['**', '*', '`', '~~'].includes(before)) ||
+          (before === '```\n' && after === '\n```')
+        ) {
           wrapOrToggle(view, before, after, placeholder);
         } else {
           const sel = view.state.selection.main;
@@ -448,6 +469,15 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(
           selection: { anchor: sel.from + str.length },
         });
         view.focus();
+      },
+      replaceLine(lineNum, nextLine) {
+        const view = viewRef.current;
+        if (!view || view.state.readOnly) return;
+        const safe = Math.max(1, Math.min(lineNum, view.state.doc.lines));
+        const info = view.state.doc.line(safe);
+        view.dispatch({
+          changes: { from: info.from, to: info.to, insert: nextLine },
+        });
       },
       goLine(line) {
         const view = viewRef.current;
@@ -474,11 +504,8 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(
         const frac = Math.max(0, targetLine - Math.floor(targetLine));
         const info = view.state.doc.line(clamped);
         const block = view.lineBlockAt(info.from);
-        suppressScrollRef.current = true;
+        suppressUntilRef.current = performance.now() + 140;
         view.scrollDOM.scrollTop = view.documentPadding.top + block.top + frac * block.height;
-        requestAnimationFrame(() => {
-          suppressScrollRef.current = false;
-        });
       },
       forgetDoc(id) {
         stateCacheRef.current.delete(id);
@@ -513,7 +540,7 @@ export const EditorPane = forwardRef<EditorHandle, EditorPaneProps>(
     return (
       <section className="pane-contain flex flex-col h-full min-w-0 bg-[var(--md-bg)]">
         {/* Floating pill-group formatting bar */}
-        <div className="h-[42px] shrink-0 px-4 flex items-center justify-between gap-2 bg-[var(--md-bg)] select-none relative z-20">
+        <div className="min-h-[42px] py-1.5 shrink-0 px-4 flex items-center justify-between gap-2 bg-[var(--md-bg)] select-none relative z-20">
           <div className="flex items-center">
             <button
               type="button"

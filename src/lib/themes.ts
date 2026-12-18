@@ -4,10 +4,6 @@ export interface SurfaceThemeCardMeta {
   id: 'auto';
   label: string;
   dark: boolean;
-  swatchBg: string;
-  swatchSide: string;
-  swatchInk: string;
-  swatchMuted: string;
 }
 
 export interface SurfaceThemeColors extends Omit<SurfaceThemeCardMeta, 'id'> {
@@ -33,19 +29,11 @@ export const SURFACE_THEMES: SurfaceThemeMeta[] = [
     id: 'auto',
     label: '跟随系统',
     dark: false,
-    swatchBg: 'linear-gradient(135deg, #ffffff 50%, #1a1e24 50%)',
-    swatchSide: '#e5e7eb',
-    swatchInk: '#1c2128',
-    swatchMuted: '#6b7280',
   },
   {
     id: 'pure',
     label: '纯净白',
     dark: false,
-    swatchBg: '#ffffff',
-    swatchSide: '#f6f7f9',
-    swatchInk: '#1c2128',
-    swatchMuted: '#6b7280',
     bg: '#ffffff',
     side: '#f6f7f9',
     elevated: '#ffffff',
@@ -63,10 +51,6 @@ export const SURFACE_THEMES: SurfaceThemeMeta[] = [
     id: 'paper',
     label: '暖纸色',
     dark: false,
-    swatchBg: '#faf6ec',
-    swatchSide: '#f2ecdd',
-    swatchInk: '#2c2820',
-    swatchMuted: '#787061',
     bg: '#faf6ec',
     side: '#f2ecdd',
     elevated: '#fdfaf3',
@@ -84,10 +68,6 @@ export const SURFACE_THEMES: SurfaceThemeMeta[] = [
     id: 'sage',
     label: '护眼青',
     dark: false,
-    swatchBg: '#f1f5f1',
-    swatchSide: '#e7eee7',
-    swatchInk: '#223027',
-    swatchMuted: '#64786b',
     bg: '#f1f5f1',
     side: '#e7eee7',
     elevated: '#f7faf7',
@@ -105,10 +85,6 @@ export const SURFACE_THEMES: SurfaceThemeMeta[] = [
     id: 'mist',
     label: '柔和灰',
     dark: false,
-    swatchBg: '#f3f5f8',
-    swatchSide: '#e9edf2',
-    swatchInk: '#1f2630',
-    swatchMuted: '#677282',
     bg: '#f3f5f8',
     side: '#e9edf2',
     elevated: '#f9fafc',
@@ -126,10 +102,6 @@ export const SURFACE_THEMES: SurfaceThemeMeta[] = [
     id: 'night',
     label: '经典深色',
     dark: true,
-    swatchBg: '#1a1e24',
-    swatchSide: '#20252c',
-    swatchInk: '#eef2f6',
-    swatchMuted: '#8895a7',
     bg: '#1a1e24',
     side: '#20252c',
     elevated: '#262b34',
@@ -147,10 +119,6 @@ export const SURFACE_THEMES: SurfaceThemeMeta[] = [
     id: 'midnight',
     label: '深邃墨黑',
     dark: true,
-    swatchBg: '#101318',
-    swatchSide: '#151920',
-    swatchInk: '#f1f5f9',
-    swatchMuted: '#8391a5',
     bg: '#101318',
     side: '#151920',
     elevated: '#1b2029',

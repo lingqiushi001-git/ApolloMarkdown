@@ -22,6 +22,7 @@ import {
 } from './lib/themes';
 import { extractHeadingsFast, toggleTaskCheckboxInMarkdown } from './lib/markdown';
 import { buildExportPayload } from './lib/exportHtml';
+import { baseName, normalizePathForCompare, samePath } from './lib/pathUtils';
 import { TitleBar } from './components/TitleBar';
 import { Sidebar } from './components/Sidebar';
 import { EditorPane, type EditorHandle } from './components/EditorPane';
@@ -54,10 +55,6 @@ function makeTab(partial: Partial<DocTab> = {}): DocTab {
     generation: 0,
     ...partial,
   };
-}
-
-function baseName(p: string): string {
-  return p.split(/[\\/]/).filter(Boolean).at(-1) || '未命名.md';
 }
 
 export const App: React.FC = () => {
@@ -109,17 +106,44 @@ export const App: React.FC = () => {
   const lastExternalCheckRef = useRef(0);
   const lastBgErrorRef = useRef(0);
   const splitResizeCleanupRef = useRef<(() => void) | null>(null);
+  const headingDebounceRef = useRef<number | null>(null);
+  const inFlightOpensRef = useRef<Map<string, Promise<DocTab | null>>>(new Map());
+  const pendingJumpRef = useRef<{ path: string; line?: number; headingSlug?: string } | null>(null);
   const navHistoryRef = useRef<{ entries: NavEntry[]; index: number }>({ entries: [], index: -1 });
   const navigatingHistoryRef = useRef(false);
   const [navState, setNavState] = useState({ canBack: false, canForward: false });
 
+  const clearDocTimers = useCallback((tabId: string) => {
+    const autoT = autoSaveTimersRef.current.get(tabId);
+    if (autoT) {
+      window.clearTimeout(autoT);
+      autoSaveTimersRef.current.delete(tabId);
+    }
+    const draftT = draftTimersRef.current.get(tabId);
+    if (draftT) {
+      window.clearTimeout(draftT);
+      draftTimersRef.current.delete(tabId);
+    }
+  }, []);
+
   useEffect(() => {
+    const autoTimers = autoSaveTimersRef.current;
+    const draftTimers = draftTimersRef.current;
     return () => {
       splitResizeCleanupRef.current?.();
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      if (settingsTimerRef.current) window.clearTimeout(settingsTimerRef.current);
+      if (headingDebounceRef.current) window.clearTimeout(headingDebounceRef.current);
+      for (const t of autoTimers.values()) window.clearTimeout(t);
+      autoTimers.clear();
+      for (const t of draftTimers.values()) window.clearTimeout(t);
+      draftTimers.clear();
     };
   }, []);
 
   // Latest state refs for IPC/event callbacks
+  const platformRef = useRef(platform);
+  platformRef.current = platform;
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
   const activeTabIdRef = useRef(activeTabId);
@@ -128,6 +152,8 @@ export const App: React.FC = () => {
   settingsRef.current = settings;
   const workspaceRef = useRef(workspaceFolder);
   workspaceRef.current = workspaceFolder;
+  const modalOpenRef = useRef(false);
+  modalOpenRef.current = !!(quickOpen || settingsOpen || promptModal || lightbox);
 
   const activeTab = useMemo(() => tabs.find((t) => t.id === activeTabId) || null, [tabs, activeTabId]);
   const dark = useMemo(
@@ -257,16 +283,20 @@ export const App: React.FC = () => {
         path: tab.path,
       });
       if (gen !== undefined && externalCheckGenRef.current !== gen) return;
+      const afterStat = tabsRef.current.find((t) => t.id === tab.id);
+      if (!afterStat || !afterStat.path || afterStat.saving || afterStat.transferring) return;
       if (!stat.exists) {
         setTabs((prev) => prev.map((t) => (t.id === tab.id ? { ...t, conflict: true } : t)));
         return;
       }
-      if (tab.mtimeMs !== undefined && stat.mtimeMs === tab.mtimeMs && stat.size === tab.size) {
+      if (afterStat.mtimeMs !== undefined && stat.mtimeMs === afterStat.mtimeMs && stat.size === afterStat.size) {
         return; // Unchanged on disk! Zero file read or SHA-256 cost.
       }
-      const fresh = await ipc<DocumentPayload>('open', { path: tab.path });
+      const fresh = await ipc<DocumentPayload>('open', { path: afterStat.path });
       if (gen !== undefined && externalCheckGenRef.current !== gen) return;
-      if (fresh.revision !== tab.revision) {
+      const latest = tabsRef.current.find((t) => t.id === tab.id);
+      if (!latest || latest.saving || latest.transferring) return;
+      if (fresh.revision !== latest.revision) {
         setTabs((prev) => prev.map((t) => (t.id === tab.id ? { ...t, conflict: true } : t)));
       } else {
         setTabs((prev) =>
@@ -285,8 +315,11 @@ export const App: React.FC = () => {
 
   // Open a document payload into a tab (does NOT forcibly clobber current workspace!)
   const openDocPayload = useCallback((doc: Partial<DocTab> & { text: string; name: string }, forceEdit = false) => {
-    const existing = doc.path ? tabsRef.current.find((t) => t.path === doc.path) : undefined;
+    const existing = doc.path
+      ? tabsRef.current.find((t) => samePath(t.path, doc.path, platformRef.current))
+      : undefined;
     if (existing) {
+      activeTabIdRef.current = existing.id;
       setActiveTabId(existing.id);
       return existing;
     }
@@ -294,26 +327,40 @@ export const App: React.FC = () => {
       ...doc,
       mode: forceEdit ? 'edit' : doc.mode || 'read',
     });
-    setTabs((prev) => [...prev, created]);
+    const nextTabs = [...tabsRef.current, created];
+    tabsRef.current = nextTabs;
+    activeTabIdRef.current = created.id;
+    setTabs(nextTabs);
     setActiveTabId(created.id);
     return created;
   }, []);
 
   const openFileByPath = useCallback(
-    async (filePath: string) => {
-      const existing = tabsRef.current.find((t) => t.path === filePath);
+    async (filePath: string): Promise<DocTab | null> => {
+      const existing = tabsRef.current.find((t) => samePath(t.path, filePath, platformRef.current));
       if (existing) {
+        activeTabIdRef.current = existing.id;
         setActiveTabId(existing.id);
-        void checkSingleTabExternalChange(existing);
+        void checkSingleTabExternalChange(existing, externalCheckGenRef.current);
         return existing;
       }
-      try {
-        const doc = await ipc<DocumentPayload>('open', { path: filePath });
-        return openDocPayload(doc);
-      } catch (e) {
-        showToast((e as Error).message, true);
-        return null;
-      }
+      const key = normalizePathForCompare(filePath, platformRef.current);
+      const pending = inFlightOpensRef.current.get(key);
+      if (pending) return pending;
+
+      const promise = (async () => {
+        try {
+          const doc = await ipc<DocumentPayload>('open', { path: filePath });
+          return openDocPayload(doc);
+        } catch (e) {
+          showToast((e as Error).message, true);
+          return null;
+        } finally {
+          inFlightOpensRef.current.delete(key);
+        }
+      })();
+      inFlightOpensRef.current.set(key, promise);
+      return promise;
     },
     [checkSingleTabExternalChange, openDocPayload, showToast]
   );
@@ -383,7 +430,6 @@ export const App: React.FC = () => {
         return;
       }
 
-      const prevIdx = hist.index;
       const entry = hist.entries[targetIdx];
       const existing = tabsRef.current.find((t) => t.id === entry.tabId);
       if (existing) {
@@ -399,18 +445,23 @@ export const App: React.FC = () => {
 
       if (entry.path) {
         const prevActiveId = activeTabIdRef.current;
-        hist.index = targetIdx;
-        navigatingHistoryRef.current = true;
         const reopened = await openFileByPath(entry.path);
         if (reopened) {
-          hist.entries[targetIdx] = { tabId: reopened.id, path: reopened.path };
-          if (reopened.id === prevActiveId) {
-            navigatingHistoryRef.current = false;
+          const currentIdx = hist.entries.indexOf(entry);
+          if (currentIdx >= 0) {
+            hist.index = currentIdx;
+            hist.entries[currentIdx] = { tabId: reopened.id, path: reopened.path };
+          }
+          if (reopened.id !== prevActiveId) {
+            navigatingHistoryRef.current = true;
           }
           syncNavState();
         } else {
-          navigatingHistoryRef.current = false;
-          hist.index = prevIdx;
+          const badIdx = hist.entries.indexOf(entry);
+          if (badIdx >= 0) {
+            hist.entries.splice(badIdx, 1);
+            if (hist.index >= badIdx) hist.index = Math.max(-1, hist.index - 1);
+          }
           syncNavState();
         }
       }
@@ -455,8 +506,8 @@ export const App: React.FC = () => {
         return false;
       }
 
-      const pendingAuto = autoSaveTimersRef.current.get(tab.id);
-      if (pendingAuto) window.clearTimeout(pendingAuto);
+      clearDocTimers(tab.id);
+      externalCheckGenRef.current++;
 
       const snapshotText = tab.text;
       setTabs((prev) => prev.map((t) => (t.id === tab.id ? { ...t, saving: true } : t)));
@@ -468,6 +519,7 @@ export const App: React.FC = () => {
           eol: tab.eol,
           bom: tab.bom,
         });
+        externalCheckGenRef.current++;
         setTabs((prev) =>
           prev.map((t) =>
             t.id === tab.id
@@ -483,7 +535,7 @@ export const App: React.FC = () => {
           )
         );
         if (tabsRef.current.find((t) => t.id === tab.id)?.text === snapshotText) {
-          ipc('deleteDraft', { id: tab.id }).catch((err) => notifyBackgroundError('清理草稿失败', err));
+          ipc('deleteDraft', { id: tab.id, path: tab.path }).catch((err) => notifyBackgroundError('清理草稿失败', err));
         }
         return true;
       } catch (e) {
@@ -498,7 +550,7 @@ export const App: React.FC = () => {
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [notifyBackgroundError, showToast]
+    [clearDocTimers, notifyBackgroundError, showToast]
   );
 
   const saveAsOrMoveTab = useCallback(
@@ -509,6 +561,8 @@ export const App: React.FC = () => {
         showToast('请先保存这篇草稿');
         return false;
       }
+      const oldPath = tab.path;
+      clearDocTimers(tab.id);
       setTabs((prev) => prev.map((t) => (t.id === tab.id ? { ...t, transferring: true } : t)));
       try {
         const res = await ipc<DocumentPayload | null>('transfer', {
@@ -525,6 +579,7 @@ export const App: React.FC = () => {
           setTabs((prev) => prev.map((t) => (t.id === tab.id ? { ...t, transferring: false } : t)));
           return false;
         }
+        clearDocTimers(tab.id);
         setTabs((prev) =>
           prev.map((t) =>
             t.id === tab.id
@@ -538,7 +593,15 @@ export const App: React.FC = () => {
               : t
           )
         );
-        ipc('deleteDraft', { id: tab.id }).catch((err) => notifyBackgroundError('清理草稿失败', err));
+        if (move && oldPath) {
+          for (const entry of navHistoryRef.current.entries) {
+            if (samePath(entry.path, oldPath, platformRef.current)) {
+              entry.path = res.path;
+            }
+          }
+          syncNavState();
+        }
+        ipc('deleteDraft', { id: tab.id, path: oldPath }).catch((err) => notifyBackgroundError('清理草稿失败', err));
         if (workspaceRef.current) refreshWorkspace(workspaceRef.current);
         showToast(move ? '文档及关联图片已移动' : '已保存文档');
         return true;
@@ -548,7 +611,7 @@ export const App: React.FC = () => {
         return false;
       }
     },
-    [notifyBackgroundError, refreshWorkspace, showToast]
+    [clearDocTimers, notifyBackgroundError, refreshWorkspace, showToast, syncNavState]
   );
 
   // Schedule single-document draft save + optional auto-save
@@ -560,10 +623,13 @@ export const App: React.FC = () => {
         prev.map((t) => (t.id === id ? { ...t, text: newText, dirty: true, generation: t.generation + 1 } : t))
       );
 
-      // Update headings fast in edit-only mode
+      // Update headings with debounce in edit-only mode
       const currentTab = tabsRef.current.find((t) => t.id === id);
       if (currentTab?.mode === 'edit') {
-        setHeadings(extractHeadingsFast(newText));
+        if (headingDebounceRef.current) window.clearTimeout(headingDebounceRef.current);
+        headingDebounceRef.current = window.setTimeout(() => {
+          setHeadings(extractHeadingsFast(newText));
+        }, 150);
       }
 
       // Per-document debounced draft write (zero cross-tab serialization!)
@@ -594,7 +660,10 @@ export const App: React.FC = () => {
         autoSaveTimersRef.current.set(
           id,
           window.setTimeout(() => {
-            saveTab(id);
+            const latest = tabsRef.current.find((x) => x.id === id);
+            if (latest?.dirty && !latest.conflict) {
+              void saveTab(id);
+            }
           }, settingsRef.current.delay)
         );
       }
@@ -608,7 +677,8 @@ export const App: React.FC = () => {
       if (!tab) return true;
       if (tab.dirty) {
         if (settingsRef.current.save === 'auto' && tab.path && !tab.conflict) {
-          await saveTab(tabId);
+          const ok = await saveTab(tabId);
+          if (!ok) return false;
         } else {
           const choice = await ipc<number>('confirm', {
             title: '未保存的修改',
@@ -623,25 +693,42 @@ export const App: React.FC = () => {
           }
         }
       }
-      const autoT = autoSaveTimersRef.current.get(tabId);
-      if (autoT) window.clearTimeout(autoT);
-      const draftT = draftTimersRef.current.get(tabId);
-      if (draftT) window.clearTimeout(draftT);
-      ipc('deleteDraft', { id: tabId }).catch((err) => notifyBackgroundError('清理草稿失败', err));
+      clearDocTimers(tabId);
+      ipc('deleteDraft', { id: tabId, path: tab.path }).catch((err) => notifyBackgroundError('清理草稿失败', err));
       editorRef.current?.forgetDoc(tabId);
+
+      const hist = navHistoryRef.current;
+      const pruned: NavEntry[] = [];
+      let newIndex = -1;
+      for (let i = 0; i < hist.entries.length; i++) {
+        const entry = hist.entries[i];
+        const removeUntitled = !entry.path && entry.tabId === tabId;
+        if (!removeUntitled) {
+          pruned.push(entry);
+          if (i <= hist.index) newIndex = pruned.length - 1;
+        } else if (i <= hist.index && newIndex < 0) {
+          newIndex = -1;
+        }
+      }
+      hist.entries = pruned;
+      hist.index = newIndex;
 
       const nextTabs = tabsRef.current.filter((t) => t.id !== tabId);
       tabsRef.current = nextTabs;
       setTabs(nextTabs);
       if (activeTabIdRef.current === tabId) {
-        setActiveTabId(nextTabs.at(-1)?.id || null);
+        const fallbackId = nextTabs.at(-1)?.id || null;
+        if (fallbackId) navigatingHistoryRef.current = true;
+        activeTabIdRef.current = fallbackId;
+        setActiveTabId(fallbackId);
       }
+      syncNavState();
       return true;
     },
-    [notifyBackgroundError, saveTab]
+    [clearDocTimers, notifyBackgroundError, saveTab, syncNavState]
   );
 
-  // Concurrent mtime-first conflict check with latest-generation guard and focus throttle
+  // Concurrent mtime-first conflict check with bounded concurrency and focus throttle
   const checkExternalChanges = useCallback(
     async (force = false) => {
       const now = Date.now();
@@ -649,7 +736,9 @@ export const App: React.FC = () => {
       lastExternalCheckRef.current = now;
       const gen = ++externalCheckGenRef.current;
       const snapshot = [...tabsRef.current];
-      await Promise.allSettled(snapshot.map((tab) => checkSingleTabExternalChange(tab, gen)));
+      for (let i = 0; i < snapshot.length; i += 8) {
+        await Promise.allSettled(snapshot.slice(i, i + 8).map((tab) => checkSingleTabExternalChange(tab, gen)));
+      }
     },
     [checkSingleTabExternalChange]
   );
@@ -667,22 +756,23 @@ export const App: React.FC = () => {
       if (choice !== 1) return;
     }
     try {
+      clearDocTimers(tab.id);
       const fresh = await ipc<DocumentPayload>('open', { path: tab.path });
       setTabs((prev) =>
         prev.map((t) => (t.id === tab.id ? { ...t, ...fresh, dirty: false, conflict: false } : t))
       );
-      ipc('deleteDraft', { id: tab.id }).catch((err) => notifyBackgroundError('清理草稿失败', err));
+      ipc('deleteDraft', { id: tab.id, path: tab.path }).catch((err) => notifyBackgroundError('清理草稿失败', err));
       showToast('已重新加载最新文档');
     } catch (e) {
       showToast((e as Error).message, true);
     }
-  }, [notifyBackgroundError, showToast]);
+  }, [clearDocTimers, notifyBackgroundError, showToast]);
 
   const trashTarget = useCallback(
     async (target: string) => {
-      const tab = tabsRef.current.find((t) => t.id === target || t.path === target);
+      const tab = tabsRef.current.find((t) => t.id === target || samePath(t.path, target, platformRef.current));
       const targetPath = tab ? tab.path : target;
-      const targetName = tab ? tab.name : baseName(target);
+      const targetName = tab ? tab.name : baseName(target, '未命名.md');
       if (!targetPath) {
         if (tab) await closeTab(tab.id);
         return;
@@ -697,20 +787,39 @@ export const App: React.FC = () => {
       try {
         await ipc('trash', { path: targetPath });
         if (tab) {
-          ipc('deleteDraft', { id: tab.id }).catch((err) => notifyBackgroundError('清理草稿失败', err));
+          clearDocTimers(tab.id);
+          ipc('deleteDraft', { id: tab.id, path: targetPath }).catch((err) => notifyBackgroundError('清理草稿失败', err));
           editorRef.current?.forgetDoc(tab.id);
           const nextTabs = tabsRef.current.filter((t) => t.id !== tab.id);
           tabsRef.current = nextTabs;
           setTabs(nextTabs);
-          if (activeTabIdRef.current === tab.id) setActiveTabId(nextTabs.at(-1)?.id || null);
+          if (activeTabIdRef.current === tab.id) {
+            const fallbackId = nextTabs.at(-1)?.id || null;
+            if (fallbackId) navigatingHistoryRef.current = true;
+            activeTabIdRef.current = fallbackId;
+            setActiveTabId(fallbackId);
+          }
         }
+        const hist = navHistoryRef.current;
+        const kept: NavEntry[] = [];
+        let nextIdx = -1;
+        for (let i = 0; i < hist.entries.length; i++) {
+          const entry = hist.entries[i];
+          if (!samePath(entry.path, targetPath, platformRef.current)) {
+            kept.push(entry);
+            if (i <= hist.index) nextIdx = kept.length - 1;
+          }
+        }
+        hist.entries = kept;
+        hist.index = nextIdx;
+        syncNavState();
         if (workspaceRef.current) refreshWorkspace(workspaceRef.current);
         showToast('已移至废纸篓');
       } catch (e) {
         showToast((e as Error).message, true);
       }
     },
-    [closeTab, notifyBackgroundError, refreshWorkspace, showToast]
+    [clearDocTimers, closeTab, notifyBackgroundError, refreshWorkspace, showToast, syncNavState]
   );
 
   const exportTarget = useCallback(
@@ -783,13 +892,39 @@ export const App: React.FC = () => {
       } else if (promptModal.kind === 'rename' && promptModal.targetPath) {
         const oldPath = promptModal.targetPath;
         const renamed = await ipc<DocumentPayload>('rename', { path: oldPath, name: raw });
-        setTabs((prev) =>
-          prev.map((t) =>
-            t.path === oldPath
-              ? { ...t, path: renamed.path, name: renamed.name, folder: renamed.folder, revision: renamed.revision, mtimeMs: renamed.mtimeMs, size: renamed.size }
-              : t
-          )
+        const renamedTab = tabsRef.current.find((t) => samePath(t.path, oldPath, platformRef.current));
+        const nextTabs = tabsRef.current.map((t) =>
+          samePath(t.path, oldPath, platformRef.current)
+            ? {
+                ...t,
+                path: renamed.path,
+                name: renamed.name,
+                folder: renamed.folder,
+                revision: renamed.revision,
+                mtimeMs: renamed.mtimeMs,
+                size: renamed.size,
+              }
+            : t
         );
+        tabsRef.current = nextTabs;
+        setTabs(nextTabs);
+        for (const entry of navHistoryRef.current.entries) {
+          if (samePath(entry.path, oldPath, platformRef.current)) {
+            entry.path = renamed.path;
+          }
+        }
+        syncNavState();
+        if (renamedTab?.dirty) {
+          ipc('saveDraft', {
+            id: renamedTab.id,
+            path: renamed.path,
+            name: renamed.name,
+            text: renamedTab.text,
+            revision: renamed.revision,
+            eol: renamedTab.eol,
+            bom: renamedTab.bom,
+          }).catch((err) => notifyBackgroundError('草稿同步失败', err));
+        }
         if (workspaceRef.current) refreshWorkspace(workspaceRef.current);
         showToast(`已重命名为：${renamed.name}`);
       }
@@ -797,7 +932,7 @@ export const App: React.FC = () => {
     } catch (e) {
       showToast((e as Error).message, true);
     }
-  }, [openDocPayload, promptModal, refreshWorkspace, showToast]);
+  }, [notifyBackgroundError, openDocPayload, promptModal, refreshWorkspace, showToast, syncNavState]);
 
   const handleToggleTask = useCallback(
     (taskIndex: number) => {
@@ -805,6 +940,17 @@ export const App: React.FC = () => {
       if (!tab) return;
       const updated = toggleTaskCheckboxInMarkdown(tab.text, taskIndex);
       if (updated === tab.text) return;
+      if (editorRef.current && (tab.mode === 'split' || tab.mode === 'edit')) {
+        const oldLines = tab.text.replace(/\r\n/g, '\n').split('\n');
+        const newLines = updated.replace(/\r\n/g, '\n').split('\n');
+        if (oldLines.length === newLines.length) {
+          const changedIdx = oldLines.findIndex((line, i) => line !== newLines[i]);
+          if (changedIdx >= 0) {
+            editorRef.current.replaceLine(changedIdx + 1, newLines[changedIdx]);
+            return;
+          }
+        }
+      }
       handleEditorChange(updated);
     },
     [handleEditorChange]
@@ -834,6 +980,7 @@ export const App: React.FC = () => {
     async (files: { name: string; bytes: Uint8Array }[]) => {
       const tab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
       if (!tab || tab.mode === 'read') return;
+      const targetTabId = tab.id;
       try {
         const mdParts: string[] = [];
         for (const f of files) {
@@ -841,7 +988,9 @@ export const App: React.FC = () => {
           const alt = (f.name || '图片').replace(/[\r\n[\]]+/g, ' ');
           mdParts.push(`![${alt}](${rel})`);
         }
-        editorRef.current?.replaceSelection(mdParts.join('\n'));
+        if (activeTabIdRef.current === targetTabId) {
+          editorRef.current?.replaceSelection(mdParts.join('\n'));
+        }
       } catch (e) {
         showToast('图片导入失败：' + (e as Error).message, true);
       }
@@ -926,6 +1075,7 @@ export const App: React.FC = () => {
             buttons: ['稍后恢复', '恢复草稿'],
             defaultId: 1,
           });
+          if (!mounted) return;
           if (choice === 1) {
             const restored: DocTab[] = [];
             for (const d of boot.drafts) {
@@ -940,11 +1090,18 @@ export const App: React.FC = () => {
               }
               restored.push(makeTab({ ...d, dirty: true, mode: 'edit', conflict }));
             }
-            setTabs((prev) => [...prev, ...restored]);
-            if (restored[0]) setActiveTabId(restored[0].id);
+            if (!mounted) return;
+            const nextTabs = [...tabsRef.current, ...restored];
+            tabsRef.current = nextTabs;
+            setTabs(nextTabs);
+            if (restored[0]) {
+              activeTabIdRef.current = restored[0].id;
+              setActiveTabId(restored[0].id);
+            }
           }
         }
 
+        if (!mounted) return;
         for (const doc of boot.pending) {
           openDocPayload(doc);
         }
@@ -971,14 +1128,41 @@ export const App: React.FC = () => {
         if (closingRef.current) return;
         closingRef.current = true;
         try {
+          const discardIds: string[] = [];
           for (const t of [...tabsRef.current]) {
-            if (t.dirty) {
-              const ok = await closeTab(t.id);
+            if (!t.dirty) continue;
+            if (settingsRef.current.save === 'auto' && t.path && !t.conflict) {
+              const ok = await saveTab(t.id);
               if (!ok) {
                 closingRef.current = false;
                 return;
               }
+            } else {
+              const choice = await ipc<number>('confirm', {
+                title: '未保存的修改',
+                message: `“${t.name}”有未保存的修改。`,
+                buttons: ['取消', '放弃修改', '保存'],
+                defaultId: 2,
+              });
+              if (choice === 0) {
+                closingRef.current = false;
+                return;
+              }
+              if (choice === 2) {
+                const ok = await saveTab(t.id);
+                if (!ok) {
+                  closingRef.current = false;
+                  return;
+                }
+              } else {
+                discardIds.push(t.id);
+              }
             }
+          }
+          for (const id of discardIds) {
+            const target = tabsRef.current.find((x) => x.id === id);
+            clearDocTimers(id);
+            await ipc('deleteDraft', { id, path: target?.path }).catch(() => {});
           }
           await ipc('settings', settingsRef.current);
           await ipc('close');
@@ -1060,17 +1244,22 @@ export const App: React.FC = () => {
             }
             break;
           case 'format-bold':
-            editorRef.current?.insert('**', '**', '加粗文字');
-            break;
           case 'format-italic':
-            editorRef.current?.insert('*', '*', '斜体文字');
-            break;
           case 'format-link':
-            editorRef.current?.insert('[', '](https://example.com)', '链接文字');
+          case 'format-code': {
+            if (modalOpenRef.current || !tab || tab.mode === 'read') break;
+            const el = document.activeElement as HTMLElement | null;
+            const inOtherInput =
+              !!el &&
+              (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') &&
+              !el.closest('.cm-editor');
+            if (inOtherInput) break;
+            if (ev.name === 'format-bold') editorRef.current?.insert('**', '**', '加粗文字');
+            else if (ev.name === 'format-italic') editorRef.current?.insert('*', '*', '斜体文字');
+            else if (ev.name === 'format-link') editorRef.current?.insert('[', '](https://example.com)', '链接文字');
+            else editorRef.current?.insert('```\n', '\n```', '代码');
             break;
-          case 'format-code':
-            editorRef.current?.insert('```\n', '\n```', '代码');
-            break;
+          }
         }
       }
     });
@@ -1083,6 +1272,7 @@ export const App: React.FC = () => {
     };
   }, [
     checkExternalChanges,
+    clearDocTimers,
     closeTab,
     handleChooseFolder,
     handleOpenFile,
@@ -1095,28 +1285,19 @@ export const App: React.FC = () => {
     updateSetting,
   ]);
 
-  // Global keyboard shortcuts (Cmd+P Quick Open, Cmd+1..9 Tab Switch, Alt+Cmd+Z Zen Mode)
+  // Global keyboard shortcuts (Cmd+1..9 Tab Switch, Alt+Arrow History)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.isComposing) return;
+      if (e.isComposing || modalOpenRef.current) return;
       const el = document.activeElement as HTMLElement | null;
       const typing =
         !!el &&
         (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
       const mod = e.metaKey || e.ctrlKey;
       if (typing && !mod) return;
-      if (typing && /^[1-9]$/.test(e.key)) return;
       if (!typing && !mod && !e.shiftKey && e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
         e.preventDefault();
         void handleNavigateHistory(e.key === 'ArrowLeft' ? -1 : 1);
-      } else if (mod && e.key.toLowerCase() === 'p' && !e.shiftKey) {
-        e.preventDefault();
-        setQuickOpen((v) => !v);
-      } else if (mod && e.altKey && e.key.toLowerCase() === 'z') {
-        if (tabsRef.current.some((t) => t.id === activeTabIdRef.current)) {
-          e.preventDefault();
-          setZenMode((v) => !v);
-        }
       } else if (mod && !e.shiftKey && !e.altKey && /^[1-9]$/.test(e.key)) {
         const idx = Number(e.key) - 1;
         const target = tabsRef.current[idx];
@@ -1129,6 +1310,32 @@ export const App: React.FC = () => {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [handleNavigateHistory]);
+
+  // Keep outline headings & reading progress synchronized when ReaderPane is unmounted (edit mode or empty)
+  useEffect(() => {
+    if (!activeTab) {
+      setHeadings([]);
+      setActiveHeadingId(null);
+      setReadProgress(0);
+      return;
+    }
+    if (activeTab.mode === 'edit') {
+      setHeadings(extractHeadingsFast(activeTab.text));
+      setActiveHeadingId(null);
+      setReadProgress(0);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab?.id, activeTab?.mode]);
+
+  // Close promptModal on Escape regardless of focus
+  useEffect(() => {
+    if (!promptModal) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPromptModal(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [promptModal]);
 
   // Drag & Drop files/folders onto window
   const handleWindowDragOver = (e: React.DragEvent) => {
@@ -1185,17 +1392,33 @@ export const App: React.FC = () => {
       if (/^https?:/i.test(href)) {
         await ipc('external', { url: href });
       } else if (href.startsWith('wiki://')) {
-        // [[WikiLink]] — resolve against current workspace
-        const target = decodeURIComponent(href.slice(7));
+        // [[WikiLink]] or [[WikiLink#Section]] — resolve against current workspace
+        const rawTarget = decodeURIComponent(href.slice(7));
+        const hashPos = rawTarget.indexOf('#');
+        const docTarget = hashPos >= 0 ? rawTarget.slice(0, hashPos).trim() : rawTarget;
+        const headingSlug = hashPos >= 0 ? rawTarget.slice(hashPos + 1).trim() : '';
+        if (!docTarget && headingSlug) {
+          const matchH = headings.find((h) => h.text.trim().toLowerCase() === headingSlug.toLowerCase());
+          if (matchH) readerRef.current?.scrollToLine(matchH.line);
+          return;
+        }
         const resolved = await ipc<string | null>('resolveWikiLink', {
-          target,
+          target: docTarget,
           folder: workspaceRef.current,
           source: activeTab?.path || null,
         });
         if (resolved) {
-          await openFileByPath(resolved);
+          if (headingSlug) pendingJumpRef.current = { path: resolved, headingSlug };
+          const opened = await openFileByPath(resolved);
+          if (opened && headingSlug && samePath(opened.path, activeTab?.path, platformRef.current)) {
+            const matchH = headings.find((h) => h.text.trim().toLowerCase() === headingSlug.toLowerCase());
+            if (matchH) {
+              pendingJumpRef.current = null;
+              readerRef.current?.scrollToLine(matchH.line);
+            }
+          }
         } else {
-          showToast(`找不到文档「${target}」，请检查名称或确认文件存在。`, true);
+          showToast(`找不到文档「${docTarget}」，请检查名称或确认文件存在。`, true);
         }
       } else if (activeTab?.path && /\.(md|markdown)(?:#|$)/i.test(href)) {
         const resolved = await ipc<string>('resolveLink', { source: activeTab.path, href });
@@ -1346,7 +1569,7 @@ export const App: React.FC = () => {
 
         {/* Document Panes + Outline */}
         <main className="flex-1 flex min-w-0 h-full relative overflow-hidden">
-          <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
+          <div className="flex-1 flex flex-col min-w-0 h-full">
             {activeTab && (
               <BreadcrumbBar
                 tab={activeTab}
@@ -1428,6 +1651,21 @@ export const App: React.FC = () => {
                     onChooseFolder={handleChooseFolder}
                     onOpenFile={handleOpenFile}
                     onOpenDoc={openFileByPath}
+                    onRendered={() => {
+                      const pending = pendingJumpRef.current;
+                      const current = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
+                      if (!pending || !current || !samePath(pending.path, current.path, platformRef.current)) return;
+                      pendingJumpRef.current = null;
+                      if (pending.line) {
+                        readerRef.current?.scrollToLine(pending.line);
+                      } else if (pending.headingSlug) {
+                        const slug = pending.headingSlug.toLowerCase();
+                        const matchH = extractHeadingsFast(current.text).find(
+                          (h) => h.text.trim().toLowerCase() === slug
+                        );
+                        if (matchH) readerRef.current?.scrollToLine(matchH.line);
+                      }
+                    }}
                   />
                 </div>
               )}
@@ -1494,13 +1732,22 @@ export const App: React.FC = () => {
           else readerRef.current?.scrollToLine(line);
         }}
         onJumpGlobalMatch={async (filePath, line, matchQuery) => {
-          await openFileByPath(filePath);
+          const opened = await openFileByPath(filePath);
           // Switch panel to local scope and activate highlight for the matched term
           if (matchQuery) {
             setSearchScope('local');
             setSearchQuery(matchQuery);
           }
-          if (line) setTimeout(() => readerRef.current?.scrollToLine(line), 160);
+          if (!opened || !line) return;
+          if (opened.mode === 'edit') {
+            setTimeout(() => editorRef.current?.goLine(line), 20);
+          } else {
+            pendingJumpRef.current = { path: filePath, line };
+            if (samePath(activeTab?.path, filePath, platformRef.current)) {
+              pendingJumpRef.current = null;
+              readerRef.current?.scrollToLine(line);
+            }
+          }
         }}
         onClose={() => setSearchOpen(false)}
       />
@@ -1533,24 +1780,28 @@ export const App: React.FC = () => {
           }
           if (action === 'close-others') {
             for (const t of [...tabsRef.current]) {
-              if (t.id !== target) await closeTab(t.id);
+              if (t.id !== target) {
+                const ok = await closeTab(t.id);
+                if (!ok) break;
+              }
             }
             return;
           }
           if (action === 'close-all') {
             for (const t of [...tabsRef.current]) {
-              await closeTab(t.id);
+              const ok = await closeTab(t.id);
+              if (!ok) break;
             }
             return;
           }
           if (action === 'reveal') {
-            const tab = tabs.find((t) => t.id === target || t.path === target);
+            const tab = tabs.find((t) => t.id === target || samePath(t.path, target, platformRef.current));
             const p = tab ? tab.path : target;
             if (p) ipc('reveal', { path: p }).catch((e) => showToast(e.message, true));
             return;
           }
           if (action === 'rename') {
-            const tab = tabs.find((t) => t.id === target || t.path === target);
+            const tab = tabs.find((t) => t.id === target || samePath(t.path, target, platformRef.current));
             const p = tab ? tab.path : target;
             if (!p) return;
             setPromptModal({ kind: 'rename', targetPath: p, value: baseName(p) });
@@ -1560,7 +1811,7 @@ export const App: React.FC = () => {
             await trashTarget(target);
             return;
           }
-          let tab = tabs.find((t) => t.id === target || t.path === target);
+          let tab = tabs.find((t) => t.id === target || samePath(t.path, target, platformRef.current));
           if (!tab) {
             tab = (await openFileByPath(target)) || undefined;
           }
@@ -1576,7 +1827,7 @@ export const App: React.FC = () => {
       {/* Unified Prompt Modal (New Doc / New Subfolder / Rename) */}
       {promptModal && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 backdrop-blur-[1px]"
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/25 backdrop-blur-[1px]"
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) setPromptModal(null);
           }}
@@ -1650,7 +1901,7 @@ export const App: React.FC = () => {
       {toast && (
         <div
           role={toast.error ? 'alert' : 'status'}
-          className={`animate-pop fixed bottom-9 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl text-[12.5px] shadow-xl border ${
+          className={`animate-pop fixed bottom-9 left-1/2 -translate-x-1/2 z-[90] px-4 py-2 rounded-xl text-[12.5px] shadow-xl border ${
             toast.error
               ? 'bg-[#b42318] text-white border-[#912018]'
               : 'bg-[var(--md-elevated)] text-[var(--md-ink)] border-[var(--md-line)]'

@@ -37,8 +37,34 @@ export function buildBreadcrumbSegments(
 
   const wsNorm = workspaceFolder.replace(/\\/g, '/').replace(/\/+$/, '');
   const pathNorm = tab.path.replace(/\\/g, '/');
+  const isRootWorkspace = workspaceFolder.replace(/\\/g, '/') === '/';
+  const isWin = /^[a-zA-Z]:\//.test(wsNorm) || /^[a-zA-Z]:\//.test(pathNorm);
+  const wsCmp = isWin ? wsNorm.toLowerCase() : wsNorm;
+  const pathCmp = isWin ? pathNorm.toLowerCase() : pathNorm;
 
-  if (wsNorm && pathNorm.startsWith(wsNorm + '/')) {
+  if (isRootWorkspace && pathNorm.startsWith('/')) {
+    const rel = pathNorm.slice(1);
+    const parts = rel.split('/').filter(Boolean);
+    if (parts.length > 0) {
+      const dirParts = parts.slice(0, -1);
+      const filePart = parts[parts.length - 1];
+      const wsLabel = folderLabels[workspaceFolder] || '/';
+      const folders: BreadcrumbFolderSegment[] = [{ label: wsLabel, relPrefix: '' }];
+      for (let i = 0; i < dirParts.length; i++) {
+        folders.push({
+          label: dirParts[i],
+          relPrefix: dirParts.slice(0, i + 1).join('/'),
+        });
+      }
+      return {
+        folders,
+        docLabel: stripMarkdownExt(filePart || docLabel),
+        parentRelPrefix: dirParts.length > 0 ? dirParts.join('/') : '',
+      };
+    }
+  }
+
+  if (wsNorm && pathCmp.startsWith(wsCmp + '/')) {
     const rel = pathNorm.slice(wsNorm.length + 1);
     const parts = rel.split('/').filter(Boolean);
     if (parts.length > 0) {

@@ -24,6 +24,8 @@ describe('desktop/exports.cjs makeWord', () => {
         ],
       },
       { type: 'paragraph', quote: true, runs: [{ text: 'Quoted text' }] },
+      { type: 'paragraph', code: true, runs: [{ text: 'const x = 1;' }] },
+      { type: 'paragraph', indent: 1, runs: [{ text: '• Nested list item' }] },
       { type: 'paragraph', runs: [{ text: '☑ Done task' }] },
       {
         type: 'table',

@@ -2,19 +2,21 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Search, X } from 'lucide-react';
 import type { DocTab, SearchMatch } from '../types';
 import { ipc } from '../lib/desktop';
+import { escapeRegExp } from '../lib/pathUtils';
 
 /** Render snippet with the query term highlighted */
 function SnippetHighlight({ text, query }: { text: string; query: string }) {
   if (!query) return <span>{text}</span>;
-  const lq = query.toLocaleLowerCase();
-  const lt = text.toLocaleLowerCase();
-  const idx = lt.indexOf(lq);
-  if (idx < 0) return <span>{text}</span>;
+  const re = new RegExp(escapeRegExp(query), 'iu');
+  const match = re.exec(text);
+  if (!match) return <span>{text}</span>;
+  const idx = match.index;
+  const len = match[0].length;
   return (
     <>
       {text.slice(0, idx)}
-      <mark className="bg-[var(--md-accent)] text-white rounded-[2px] px-px not-italic">{text.slice(idx, idx + query.length)}</mark>
-      {text.slice(idx + query.length)}
+      <mark className="bg-[var(--md-accent)] text-white rounded-[2px] px-px not-italic">{text.slice(idx, idx + len)}</mark>
+      {text.slice(idx + len)}
     </>
   );
 }
@@ -59,9 +61,22 @@ export const SearchPanel: React.FC<SearchPanelProps> = ({
   }, [open, scope]);
 
   useEffect(() => {
-    if (!open || scope !== 'global') return;
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
+  useEffect(() => {
+    if (!open || scope !== 'global') {
+      setLoading(false);
+      return;
+    }
     const trimmed = query.trim();
     if (!trimmed || !workspaceFolder) {
+      setLoading(false);
       setGlobalResults([]);
       return;
     }

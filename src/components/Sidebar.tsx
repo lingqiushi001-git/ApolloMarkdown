@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import type { TreeNode } from '../types';
 import { shortcutLabel } from '../lib/platform';
+import { baseName, samePath } from '../lib/pathUtils';
 
 interface SidebarProps {
   width: number;
@@ -34,10 +35,6 @@ interface SidebarProps {
   onDocContextMenu: (e: React.MouseEvent, filePath: string) => void;
   onFolderContextMenu: (e: React.MouseEvent, folderPath: string) => void;
   onResize: (width: number) => void;
-}
-
-function baseName(p: string): string {
-  return p.split(/[\\/]/).filter(Boolean).at(-1) || p;
 }
 
 function filterTree(nodes: TreeNode[], query: string): TreeNode[] {
@@ -98,8 +95,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
         setSwitcherOpen(false);
       }
     };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSwitcherOpen(false);
+    };
     window.addEventListener('mousedown', onDown);
-    return () => window.removeEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
   }, [switcherOpen]);
 
   const filteredTree = useMemo(() => filterTree(tree, filterText), [tree, filterText]);
@@ -164,7 +168,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         );
       }
 
-      const active = activeDocPath === node.path;
+      const active = samePath(activeDocPath, node.path);
       const displayName = node.name.replace(/\.(md|markdown)$/i, '');
       return (
         <button

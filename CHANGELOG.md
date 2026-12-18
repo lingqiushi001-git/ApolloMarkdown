@@ -2,6 +2,25 @@
 
 All notable changes to **ApolloMarkdown** will be documented in this file.
 
+## [2.3.1] - 2026-12-18
+
+### EGM 全面独立审计修复与工程门禁加固
+
+#### 数据持久性与状态可靠性（P0 / P1）
+- **关窗与自动保存保护**：修复自动保存模式下关闭存在冲突或保存失败标签忽略 `saveTab` 返回值导致丢失修改的问题；重构 `close-request` 为“先逐一确认所有脏标签、后统一清理关闭”的两阶段缓冲流程，并确保 `close-others` / `close-all` 遇取消即中止。
+- **定时器与状态竞态清零**：抽离 `clearDocTimers` 统一清理草稿与自动保存定时器，消除保存/重载/另存间的数据回写竞态；增加并发打开去重锁与 `tabsRef` 同步维护；修复 `checkExternalChanges` 与 `saveTab` 竞态及 `StrictMode` 启动检查。
+- **导航与编辑同步修复**：修复 `edit` 模式切换标签遗留旧大纲/进度、历史导航栈（`< >`）重开与删改错乱、全局搜索跳转 `160ms` 时序失效，以及 `EditorPane` 切换标签缓存恢复覆盖主题/字号/行号配置和重载污染撤销栈的问题。
+
+#### 多格式导出与渲染管线（P0 / P1）
+- **暗色导出与大文档支持**：为导出 HTML 注入 `data-dark` 与 `color-scheme` 修复暗色主题 Callout 与代码高亮配色；PDF/PNG 导出与打印改用 `0o600` 临时文件 `loadFile` 与独立 `partition` 隔离，彻底解除 `data:text/html` URL 2 MB 长度上限。
+- **导出保真度与渲染竞态**：补充 Front Matter 卡片导出、远程图片占位降级、Word 嵌套列表缩进/Callout 分段/`Code` 样式与大图缩放；修复 `renderMarkdownIncremental` 异步增强竞态、Mermaid 并发初始化冲突、`scroll-smooth` 滚动同步互搏与 `content-visibility: auto` 导致的定位与截图截断。
+
+#### 安全边界、跨平台与工程门禁（P0 / P1 / P2）
+- **IPC 与文件系统安全闭环**：下线 `openDialog` / `browse` / `selectEntry` / `cancelPicker` / `listFolder` / `drafts` 废弃接口；加固 `saveDraft`/`restoreDraft` 路径授权与 `settings` Schema 校验；单文件打开改为 `fileImageBases` 隔离不再污染整个父目录 `roots`；拦截 UNC 路径与符号链接逃逸，支持 APFS/NTFS 纯大小写重命名与 Windows 路径大小写去重。
+- **静态检查、CI 与回归测试**：ESLint 与 TypeScript 检查扩展至 `desktop/*.cjs` 与 `tests/*.ts`；新增 `.github/workflows/ci.yml`（macOS/Windows 双矩阵 PR 门禁）；锁定核心构建依赖并扩充回归单测（6 文件 29 用例）。
+
+---
+
 ## [2.3.0] - 2026-12-15
 
 ### 排版精修、可交互面包屑导航与悬浮胶囊工具栏

@@ -36,12 +36,20 @@ describe('IPC contract: renderer calls ↔ preload whitelist ↔ main handlers',
     expect(missing).toEqual([]);
   });
 
-  it('every preload method has a handler in main.cjs', () => {
+  it('every preload method has a handler in main.cjs and no orphan methods remain', () => {
     const main = read('desktop/main.cjs');
-    const body = main.slice(main.indexOf('const handlers = {'));
+    const start = main.indexOf('const handlers = {');
+    const end = main.indexOf('\n};', start);
+    const body = main.slice(start, end > start ? end : undefined);
     const handlerNames = new Set([...body.matchAll(/^ {2}(?:async )?(\w+)\(/gm)].map((m) => m[1]));
     const missing = [...whitelist].filter((m) => !handlerNames.has(m));
     expect(missing).toEqual([]);
+
+    const orphanPreload = [...whitelist].filter((m) => !rendererCalls.has(m));
+    expect(orphanPreload).toEqual([]);
+
+    const orphanHandlers = [...handlerNames].filter((m) => !whitelist.has(m));
+    expect(orphanHandlers).toEqual([]);
   });
 
   it('keeps createRequire usable for CJS modules (sanity)', () => {
